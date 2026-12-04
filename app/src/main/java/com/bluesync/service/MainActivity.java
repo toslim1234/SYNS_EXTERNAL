@@ -23,8 +23,6 @@ import android.widget.TextView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
-import org.jetbrains.annotations.Nullable;
-
 public class MainActivity extends Activity {
 
     private static final int REQUEST_CODE_WIFI_PERMISSION = 1001;
@@ -32,7 +30,6 @@ public class MainActivity extends Activity {
     private static final int REQUEST_CODE_LOCATION_PERMISSION = 1003;
     private static final int REQUEST_CODE_OVERLAY_PERMISSION = 1234;
 
-    // Native method - gets dialog data from native code
     public native void showNativeAlertDialog();
 
     static {
@@ -40,13 +37,11 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onCreate(@Nullable Bundle savedInstanceState) {
+    protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        
-        // Show dialog from native code
+
         showNativeAlertDialog();
-        
-        // Then proceed with other operations
+
         checkPermissions();
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
             StringBuilder stringBuilder = new StringBuilder();
@@ -58,9 +53,8 @@ public class MainActivity extends Activity {
         new LoginActivity(MainActivity.this);
     }
 
-    // Method called from C++ to show the dialog
-    public void displayNativeDialog(final String title, final String message, 
-                                   final String telegramLink, final String positiveBtn, 
+    public void displayNativeDialog(final String title, final String message,
+                                   final String telegramLink, final String positiveBtn,
                                    final String negativeBtn, final String borderColor,
                                    final String bgColor, final float bgAlpha) {
         runOnUiThread(new Runnable() {
@@ -71,7 +65,6 @@ public class MainActivity extends Activity {
                 builder.setTitle(title);
                 builder.setMessage(Html.fromHtml(message));
 
-                // OK Button
                 builder.setPositiveButton(positiveBtn, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -79,8 +72,7 @@ public class MainActivity extends Activity {
                     }
                 });
 
-                // Telegram Button
-                if (negativeBtn != null && !negativeBtn.isEmpty() && 
+                if (negativeBtn != null && !negativeBtn.isEmpty() &&
                     telegramLink != null && !telegramLink.isEmpty()) {
                     builder.setNegativeButton(negativeBtn, new DialogInterface.OnClickListener() {
                         @Override
@@ -93,32 +85,27 @@ public class MainActivity extends Activity {
 
                 AlertDialog dialog = builder.create();
                 dialog.show();
-                
-                // Set proper dialog size
+
                 Window window = dialog.getWindow();
                 if (window != null) {
                     WindowManager.LayoutParams layoutParams = window.getAttributes();
-                    
-                    // Get screen dimensions
+
                     DisplayMetrics displayMetrics = new DisplayMetrics();
                     getWindowManager().getDefaultDisplay().getMetrics(displayMetrics);
                     int screenWidth = displayMetrics.widthPixels;
-                    
-                    // Set reasonable size (80% width, wrap content height)
+
                     layoutParams.width = (int)(screenWidth * 0.80);
                     layoutParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
                     layoutParams.gravity = Gravity.CENTER;
                     window.setAttributes(layoutParams);
                 }
 
-                // Make links clickable
                 TextView messageText = (TextView) dialog.findViewById(android.R.id.message);
                 if (messageText != null) {
                     messageText.setMovementMethod(LinkMovementMethod.getInstance());
-                    messageText.setTextSize(14); // Nice readable size
+                    messageText.setTextSize(14);
                 }
 
-                // Custom dialog styling
                 styleDialog(dialog, borderColor, bgColor, bgAlpha);
             }
         });
@@ -159,8 +146,6 @@ public class MainActivity extends Activity {
         return Color.argb(alpha, red, green, blue);
     }
 
-    // ... [Keep your existing permission methods unchanged] ...
-    // Permission methods remain unchanged
     private void checkPermissions() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -184,6 +169,5 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        // Handle permission results if needed
     }
 }

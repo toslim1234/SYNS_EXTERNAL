@@ -46,7 +46,15 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Timer;
 
-public class Floater {
+import android.app.Service;  // ← নতুন import
+
+public class Floater extends Service {  // ← extends Service যোগ
+
+    // ← no-arg constructor (Lint requirement)
+    public Floater() {
+    }
+
+    // বাকি সব code হুবহু আগের মতো...
 
     //Callbacks
     private static MSGConnection conn;

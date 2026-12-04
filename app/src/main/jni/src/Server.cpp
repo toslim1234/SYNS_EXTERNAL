@@ -85,7 +85,7 @@ uintptr_t FindCorrectLibBase() {
     for (int i = 0; i < 3; i++) {
         if (testOffsets[i] == 0) continue;
         
-        uintptr_t gameFacade = Read<uintptr_t>(testOffsets[i] + 0xB4C41A0);
+        uintptr_t gameFacade = Read<uintptr_t>(testOffsets[i] + FFMax.GameFacade_c);
         if (gameFacade > 0x100000000) {
             return testOffsets[i];
         }
@@ -96,11 +96,11 @@ uintptr_t FindCorrectLibBase() {
 
 uintptr_t GetMatrix(uintptr_t transform) {
     if (!transform) return 0;
-    uintptr_t t1 = Read<uintptr_t>(transform + 0x10);
+    uintptr_t t1 = Read<uintptr_t>(transform + FFMax.Transform);
     if (!t1) return 0;
-    uintptr_t t2 = Read<uintptr_t>(t1 + 0x10);
+    uintptr_t t2 = Read<uintptr_t>(t1 + FFMax.Transform2);
     if (!t2) return 0;
-    return Read<uintptr_t>(t2 + 0x38);
+    return Read<uintptr_t>(t2 + FFMax.MatrixPtr);
 }
 
 static volatile bool fastReloadThreadKeepRunning = false;
@@ -127,17 +127,11 @@ namespace cfg {
     }
 }
 
-namespace Offset {
-    uintptr_t MPJBGDJJJMJ = 0x660;  
-    uintptr_t Transform = 0x10;       
-    uintptr_t LPEIEILIKGC = 0x7D8;   
-}
-
 void ContinuousFastReload(uintptr_t localPlayer) {
     while (fastReloadThreadKeepRunning) {
         if (localPlayer != 0) {
-            uintptr_t attributes = Read<uintptr_t>(localPlayer + 0x708);//	protected PlayerAttributes KDJHNBAECLM; // 0x708
-            if (attributes != 0) Write<bool>(attributes + 0xD9, pPlayer.fastReload);
+            uintptr_t attributes = Read<uintptr_t>(localPlayer + FFMax.Attributes);
+            if (attributes != 0) Write<bool>(attributes + FFMax.NoReload, pPlayer.fastReload);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -145,9 +139,9 @@ void ContinuousFastReload(uintptr_t localPlayer) {
 
 bool get_IsKnocked(uintptr_t instance) {
     if (instance == 0) return false;
-    auto deadState = Read<uintptr_t>(instance + 0x2290);
+    auto deadState = Read<uintptr_t>(instance + FFMax.ShadowState);
     if (deadState == 0) return false;
-    int knockState = Read<int>(deadState + 0x80);
+    int knockState = Read<int>(deadState + FFMax.XPose);
     return (knockState == 8);
 }
 
@@ -170,14 +164,16 @@ void UpdateSpinBot(uintptr_t localPlayer) {
     spinRot.Y *= invLen;
     spinRot.W *= invLen;
 
-    uintptr_t feetTF = Read<uintptr_t>(localPlayer + 0x670);
+    // Body rotation is written through the root bone transform. 0x670 was the
+    // old build's field for it and is not part of the FFMax table.
+    uintptr_t feetTF = Read<uintptr_t>(localPlayer + FFMax.RootBone);
     if (feetTF) {
-        auto trVal = Read<uintptr_t>(feetTF + 0x10);
+        auto trVal = Read<uintptr_t>(feetTF + FFMax.Transform);
         if (trVal) {
-            auto p3 = Read<uintptr_t>(trVal + 0x10);
-            auto transformPtr = Read<uintptr_t>(p3 + 0x38);
+            auto p3 = Read<uintptr_t>(trVal + FFMax.Transform2);
+            auto transformPtr = Read<uintptr_t>(p3 + FFMax.MatrixPtr);
             if (transformPtr) {
-                Write<Quaternion>(transformPtr + 0xA0, spinRot);
+                Write<Quaternion>(transformPtr + FFMax.Rotation, spinRot);
             }
         }
     }
@@ -197,23 +193,18 @@ void SilentAimThread() {
         
         uintptr_t enemy = g_CurrentTargetObj.load();
         uintptr_t localP = g_LocalPlayer.load();
-        uint64_t aimingInfo = Read<uint64_t>(localP + 0xDD0);
+        uint64_t aimingInfo = Read<uint64_t>(localP + FFMax.AimInfo);
         
         if (aimingInfo) {
-            int mIsFiring = Read<int>(localP + Offset::LPEIEILIKGC);
-            if (mIsFiring > 0) {
-                Write<float>(aimingInfo + 0x10, 0.0f);
-            }
-
             uintptr_t targetNode = 0;
             float yOffset = 0.0f;
 
             if (cfg::aim::target_bone == 0) { 
-                targetNode = Read<uintptr_t>(enemy + 0x640);
+                targetNode = Read<uintptr_t>(enemy + FFMax.HeadBone);
                 yOffset = 0.02f;
             } 
             else if (cfg::aim::target_bone == 1) { 
-                targetNode = Read<uintptr_t>(enemy + 0x648);
+                targetNode = Read<uintptr_t>(enemy + FFMax.HipBone);
                 yOffset = 0.4f;
             } 
             else if (cfg::aim::target_bone == 2) { 
@@ -222,10 +213,10 @@ void SilentAimThread() {
                 if (legitCounter > 10) legitCounter = 1;
                 
                 if (legitCounter <= 6) {
-                    targetNode = Read<uintptr_t>(enemy + 0x640);
+                    targetNode = Read<uintptr_t>(enemy + FFMax.HeadBone);
                     yOffset = 0.02f;
                 } else {
-                    targetNode = Read<uintptr_t>(enemy + 0x648);
+                    targetNode = Read<uintptr_t>(enemy + FFMax.HipBone);
                     yOffset = 0.4f;
                 }
             }
@@ -234,7 +225,7 @@ void SilentAimThread() {
                 Vector3 targetPos = GetNodePosition(targetNode);
                 if (targetPos.X != 0 || targetPos.Y != 0 || targetPos.Z != 0) {
                     targetPos.Y += yOffset;
-                    Vector3 startPos = Read<Vector3>(aimingInfo + 0x4c);
+                    Vector3 startPos = Read<Vector3>(aimingInfo + FFMax.StartPos);
                     Vector3 dir;
                     dir.X = targetPos.X - startPos.X; 
                     dir.Y = targetPos.Y - startPos.Y;
@@ -243,7 +234,7 @@ void SilentAimThread() {
                     // One write per tick. The old code wrote the same vector five
                     // times in a tight loop, which burned CPU and produced a
                     // completely unnatural write pattern.
-                    Write<Vector3>(aimingInfo + 0x40, dir);
+                    Write<Vector3>(aimingInfo + FFMax.RayDir, dir);
                 }
             }
         }
@@ -258,25 +249,25 @@ void CreateDataList(Response& SendResponse) {
         Vector3 bestTargetPos = Vector3::Zero();
 
         SendResponse.PlayerCount = 0;
-        uintptr_t gameFacadeOffset = 0xB4C41A0;
+        uintptr_t gameFacadeOffset = FFMax.GameFacade_c;
         auto GameFacade_c = Read<uintptr_t>(libAddress + gameFacadeOffset);
 
         if (GameFacade_c) {
-            auto P2 = Read<uintptr_t>(GameFacade_c + 0xB8);
+            auto P2 = Read<uintptr_t>(GameFacade_c + FFMax.StaticClass);
             if(P2) {
-                auto BaseGame = Read<uintptr_t>(P2 + 0x8);
+                auto BaseGame = Read<uintptr_t>(P2 + FFMax.CurrentGame);
                 if (BaseGame) {
-                    auto m_Match = Read<uintptr_t>(BaseGame + 0x90);
+                    auto m_Match = Read<uintptr_t>(BaseGame + FFMax.m_Match);
                     if (m_Match) {
-                        auto TimeSerive = Read<uintptr_t>(BaseGame + 0x20);
+                        auto TimeSerive = Read<uintptr_t>(BaseGame + FFMax.TimeService);
                         if (TimeSerive) {
                             if (cfg::mods::force_delta) {
-                                Write<float>(TimeSerive + 0x2C, 0.03299999982f);
+                                Write<float>(TimeSerive + FFMax.FixedDelta, 0.03299999982f);
                             }
-                            auto MatchIsRunning = Read<int>(m_Match + 0xCC);
+                            auto MatchIsRunning = Read<int>(m_Match + FFMax.MatchRun);
 
                             if(MatchIsRunning == 1) {
-                                auto localPlayer = Read<uintptr_t>(m_Match + 0xD8);
+                                auto localPlayer = Read<uintptr_t>(m_Match + FFMax.localPlayer);
 
                                 if (localPlayer != 0) {
                                     // Inline Thread Lifecycle Handlers
@@ -295,15 +286,15 @@ void CreateDataList(Response& SendResponse) {
 
                                     UpdateSpinBot(localPlayer);
 
-                                    auto FollowCamera = Read<uintptr_t>(localPlayer + 0x630);
+                                    auto FollowCamera = Read<uintptr_t>(localPlayer + FFMax.FollowCamera);
                                     if (FollowCamera != 0) {
-                                        auto Camera = Read<uintptr_t>(FollowCamera + 0x30);
+                                        auto Camera = Read<uintptr_t>(FollowCamera + FFMax.Camera);
                                         if (Camera != 0) {
-                                            auto IntPtrCam = Read<uintptr_t>(Camera + 0x10);
+                                            auto IntPtrCam = Read<uintptr_t>(Camera + FFMax.intPtrCam);
                                             if (IntPtrCam != 0) {
                                                 uintptr_t matrixOffset = string2Offset(WRAPPER_MARCO("0x100"));
                                                 auto matrix = Read<D3DMatrix>(IntPtrCam + matrixOffset);
-                                                auto dictionary = Read<MonoDictionary *>(BaseGame + 0xC0);
+                                                auto dictionary = Read<MonoDictionary *>(BaseGame + FFMax.dictionary);
 
                                                 if (dictionary) {
                                                     int numValues = dictionary->getNumValues();
@@ -317,20 +308,20 @@ void CreateDataList(Response& SendResponse) {
 
                                                         if (enemyList == 0 || enemyList < 0x100000000 || enemyList == localPlayer) continue;
 
-                                                        auto AvatarManager = Read<uintptr_t>(enemyList + 0x710);
+                                                        auto AvatarManager = Read<uintptr_t>(enemyList + FFMax.avatarManager);
                                                         if (AvatarManager == 0) continue;
 
-                                                        auto UmaAvatarSimple = Read<uintptr_t>(AvatarManager + 0x138);
+                                                        auto UmaAvatarSimple = Read<uintptr_t>(AvatarManager + FFMax.umaAvatarSimple);
                                                         if (UmaAvatarSimple == 0) continue;
 
-                                                        if (Read<bool>(UmaAvatarSimple + 0x101) != 1) continue;
+                                                        if (Read<bool>(UmaAvatarSimple + FFMax.isVisible) != 1) continue;
 
-                                                        auto UmaData = Read<uintptr_t>(UmaAvatarSimple + 0x28);
+                                                        auto UmaData = Read<uintptr_t>(UmaAvatarSimple + FFMax.umaData);
                                                         if (UmaData == 0) continue;
 
                                                
-                                                        if (Read<bool>(UmaData + 0x81) != 0) continue;
-                                                        if (Read<bool>(enemyList + 0x7C) != 0) continue;
+                                                        if (Read<bool>(UmaData + FFMax.isTeam) != 0) continue;
+                                                        if (Read<bool>(enemyList + FFMax.isDead) != 0) continue;
 
                                                         bool isKnocked = get_IsKnocked(enemyList);
                                                         auto EnemyPosition = GetNodePosition(GetPlayerHeadTF(enemyList));
@@ -340,22 +331,21 @@ void CreateDataList(Response& SendResponse) {
 
                                                         // Health reading from game memory (from ALPHA_EXE)
                                                         int Health = 0;
-                                                        auto GetCurHP = Read<uintptr_t>(enemyList + 0x70);
+                                                        auto GetCurHP = Read<uintptr_t>(enemyList + FFMax.PlayerData);
                                                         if (GetCurHP != 0) {
                                                             auto GetCur = Read<uintptr_t>(GetCurHP + 0x10);
                                                             if (GetCur != 0) {
                                                                 auto HP = Read<uintptr_t>(GetCur + 0x20);
-                                                                if (HP != 0) Health = (int)Read<short>(HP + 0x18);
+                                                                if (HP != 0) Health = (int)Read<short>(HP + FFMax.Health);
                                                             }
                                                         }
 
 
                                                         if (pPlayer.aimbotlock) {
-                                                            auto HedColider = Read<uintptr_t>(enemyList + 0x6D8);
-                                                            if (HedColider) Write(enemyList + 0x80, HedColider);
+                                                            auto HedColider = Read<uintptr_t>(enemyList + FFMax.ColliderHead);
+                                                            if (HedColider) Write(enemyList + FFMax.ColliderBody, HedColider);
                                                         }
 
-                                                        auto CameraPosition = GetPosition(GetPlayerMainCamera(localPlayer));
                                                         float distanceToEnemy = Vector3::Distance(LocalPosition, EnemyPosition);
                                                         auto LocationHeadBox = WorldToScreenPoint(matrix, EnemyPosition);
                                                         auto LocationToeBox = WorldToScreenPoint(matrix, EnemyPositionPe);
@@ -401,9 +391,15 @@ void CreateDataList(Response& SendResponse) {
                                                     // timer for every enemy and let several targets fight over
                                                     // the view rotation.
                                                     if (pPlayer.aimbot && hasValidTarget && g_FeatureTarget != 0) {
-                                                        int firing = Read<int>(localPlayer + Offset::LPEIEILIKGC);
+                                                        int firing = Read<int>(localPlayer + FFMax.isFiring);
                                                         if (firing > 0) {
                                                             Vector3 aimCamPos = GetPosition(GetPlayerMainCamera(localPlayer));
+                                                            if (aimCamPos == Vector3::Zero()) {
+                                                                // 0x388 is not in the FFMax table. If the camera
+                                                                // transform does not resolve, aim from the head bone
+                                                                // instead of from the world origin.
+                                                                aimCamPos = GetNodePosition(GetPlayerHeadTF(localPlayer));
+                                                            }
                                                             float aimHeight = (pPlayer.aimbotType == 0) ? 0.0f : -0.18f;
                                                             Quaternion desiredRot = GetRotationToLocation(bestTargetPos, aimHeight, aimCamPos);
 
@@ -428,15 +424,15 @@ void CreateDataList(Response& SendResponse) {
 
                                                             float heldFor = std::chrono::duration<float>(humanNow - humanSince).count();
                                                             if (heldFor >= cfg::aim::reaction_delay) {
-                                                                Quaternion currentRot = Read<Quaternion>(localPlayer + 0x5B4);
+                                                                Quaternion currentRot = Read<Quaternion>(localPlayer + FFMax.AimRotation);
                                                                 float angle = Quaternion::Angle(currentRot, desiredRot); // radians
                                                                 float maxStep = cfg::aim::max_turn_speed * 0.017453292f * dt;
                                                                 if (angle <= maxStep || angle <= 0.0001f) {
-                                                                    Write<Quaternion>(localPlayer + 0x5B4, desiredRot);
+                                                                    Write<Quaternion>(localPlayer + FFMax.AimRotation, desiredRot);
                                                                 } else {
                                                                     float t = maxStep / angle;
                                                                     if (t < 0.02f) t = 0.02f;
-                                                                    Write<Quaternion>(localPlayer + 0x5B4,
+                                                                    Write<Quaternion>(localPlayer + FFMax.AimRotation,
                                                                                       Quaternion::Slerp(currentRot, desiredRot, t));
                                                                 }
                                                             }

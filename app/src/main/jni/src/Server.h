@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include "Includes/Utils.h"
+#include "Includes/Offsets.h"
 #include "BooleanServer.h"
 #include <thread>
 #include <chrono>
@@ -77,20 +78,17 @@ int InitServer() {
 }
 
 uintptr_t GetPlayerHeadTF(uintptr_t player) {
-    auto ptr = Read<uintptr_t>(player + 0x640);
-    return ptr;
-}
-
-uintptr_t GetPlayerHipTF(uintptr_t player) {
-    auto ptr = Read<uintptr_t>(player + 0x658);
+    auto ptr = Read<uintptr_t>(player + FFMax.HeadBone);
     return ptr;
 }
 
 uintptr_t GetPlayerPeTF(uintptr_t player) {
-    auto ptr = Read<uintptr_t>(player + 0x668);
+    auto ptr = Read<uintptr_t>(player + FFMax.RootBone);
     return ptr;
 }
 
+// Camera transform used as the origin for aim rotation. 0x388 is not part of
+// the FFMax table, so it is kept as a literal until the value is confirmed.
 uintptr_t GetPlayerMainCamera(uintptr_t player) {
     auto ptr = Read<uintptr_t>(player + 0x388);
     return ptr;
@@ -107,11 +105,11 @@ static Vector3 GetPosition(uintptr_t Transform) {
 
     if (Transform == 0) return pos;
 
-    auto transformObjValue = Read<uintptr_t>(Transform + 0x10);
+    auto transformObjValue = Read<uintptr_t>(Transform + FFMax.Transform2);
     if (transformObjValue == 0) return pos;
 
     auto indexValue = Read<uintptr_t>(transformObjValue + 0x40);
-    auto matrixValue = Read<uintptr_t>(transformObjValue + 0x38);
+    auto matrixValue = Read<uintptr_t>(transformObjValue + FFMax.MatrixPtr);
 
     if (matrixValue == 0) return pos;
 
@@ -163,7 +161,7 @@ static Vector3 GetPosition(uintptr_t Transform) {
 }
 
 static Vector3 GetNodePosition(uintptr_t nodeTransform) {
-    auto transformValue = Read<uintptr_t>(nodeTransform + 0x10);
+    auto transformValue = Read<uintptr_t>(nodeTransform + FFMax.Transform);
     if (transformValue == 0) {
         return Vector3::Zero();
     }

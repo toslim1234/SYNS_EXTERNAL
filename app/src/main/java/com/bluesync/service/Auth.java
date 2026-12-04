@@ -7,6 +7,20 @@ import android.provider.Settings;
 import java.lang.ref.WeakReference;
 
 public class Auth extends AsyncTask<String, Void, String> {
+
+    // ── TEST LOGIN ───────────────────────────────────────────────────────────
+    // true  : any key + password logs in locally. No request is sent anywhere,
+    //         so the app can be tested without the licence server.
+    // false : real verification through nativeLogin() (C++). The endpoint,
+    //         public key and payload are in Client.cpp / nativeLogin, and the
+    //         plain URL also in the native Auth_URL method.
+    // Flip this to false once the server is ready.
+    public static final boolean TEST_LOGIN = true;
+
+    private static final String TEST_SUCCESS = "Login Success (TEST MODE)";
+    private static final String TEST_EXPIRY  = "UNLIMITED (TEST MODE)";
+    // ─────────────────────────────────────────────────────────────────────────
+
     private final WeakReference<Activity> activityRef;
 
     // This method is implemented in your client.cpp
@@ -27,6 +41,11 @@ public class Auth extends AsyncTask<String, Void, String> {
     protected String doInBackground(String... params) {
         Activity activity = activityRef.get();
         if (activity == null) return "Context Error";
+
+        // Testing build: accept whatever was typed, skip HWID and the network.
+        if (TEST_LOGIN) {
+            return TEST_SUCCESS;
+        }
 
         // params[0] is the username/key, params[1] is the password
         String userKey = params[0];
@@ -58,8 +77,8 @@ public class Auth extends AsyncTask<String, Void, String> {
         if (result.contains("Login Success")) {
             LoginActivity.ShowInfoBox(activity, result, "Success");
 
-            // Get expiry date from native
-            String expiryDate = getExpiryDate();
+            // Get expiry date from native (fixed string while TEST_LOGIN is on)
+            String expiryDate = TEST_LOGIN ? TEST_EXPIRY : getExpiryDate();
 
             // Store login details for Settings panel
             SharedPreferences prefs = activity.getSharedPreferences("LoginPrefs", Activity.MODE_PRIVATE);

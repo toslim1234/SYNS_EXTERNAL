@@ -1,0 +1,21 @@
+# Gradle / Android Studio
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# NOTE: native prebuilts must stay in git:
+#   app/src/main/jni/src/static/curl/*/libcurl.a
+#   app/src/main/assets/sysmon
+# Do not add *.a or assets/ to this file or the build breaks after a clone.
+.gradle-home/

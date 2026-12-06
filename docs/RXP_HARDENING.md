@@ -198,7 +198,10 @@ It needs only a C++17 compiler and Linux; no NDK.
 The menu header now has a **LOG** button (next to the gear). It opens a
 scrollable panel with `COPY`, `CLR` (clear) and refresh, all inside the
 floating window, so nothing has to be pulled over `adb` to see why a toggle
-does nothing.
+does nothing. The bottom bar also has a one-tap **COPY LOG** button that copies
+the complete dump (client + daemon + recent `RXP` logcat) straight to the
+clipboard without opening the panel; it shows `COPYING…` while the root-side
+read runs and a toast with the character count when it lands.
 
 Two files feed it, both in the app's private `files/rxp/` directory:
 

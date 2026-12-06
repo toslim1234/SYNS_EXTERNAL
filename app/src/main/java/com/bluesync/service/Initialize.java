@@ -2,7 +2,9 @@ package com.bluesync.service;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -33,6 +35,15 @@ public class Initialize {
         // 1. Launch Free Fire MAX
         try {
             PackageManager packageManager = context.getPackageManager();
+            try {
+                PackageInfo pi = packageManager.getPackageInfo(TARGET_PACKAGE, 0);
+                RxLog.i("init", "game installed version=" + pi.versionName
+                        + " code=" + pi.versionCode);
+            } catch (Exception e) {
+                RxLog.i("init", "game version unreadable: " + e);
+            }
+            RxLog.i("init", "device abi=" + Build.SUPPORTED_ABIS[0]
+                    + " 64bitCapable=" + (Build.SUPPORTED_64_BIT_ABIS.length > 0));
             Intent launchIntent = packageManager.getLaunchIntentForPackage(TARGET_PACKAGE);
             if (launchIntent != null) {
                 context.startActivity(launchIntent);

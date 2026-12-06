@@ -61,6 +61,8 @@ bool is_elf_header(uintptr_t addr) {
 
 // Raw libil2cpp.so mapping candidates, exposed for the on-screen diagnostic.
 static uintptr_t g_elf1 = 0, g_elf2 = 0, g_elf3 = 0;
+static char g_libPath[192] = {0};
+static int  g_libClass = 0;   /* ELF EI_CLASS: 1 = 32-bit, 2 = 64-bit */
 
 uintptr_t FindCorrectLibBase() {
     char mapsPath[64];
@@ -77,7 +79,20 @@ uintptr_t FindCorrectLibBase() {
             uintptr_t start = 0;
             sscanf(line, "%lx", &start);
             if (is_elf_header(start)) {
-                if (elf1 == 0) elf1 = start;
+                if (elf1 == 0) {
+                    elf1 = start;
+                    /* Record the mapping path (contains /lib/arm/ or
+                     * /lib/arm64/) and the ELF class, so a 32-bit game running
+                     * on a 64-bit read path is visible in the log. */
+                    const char* p = strchr(line, '/');
+                    if (p) {
+                        size_t n = strcspn(p, "\r\n");
+                        if (n >= sizeof(g_libPath)) n = sizeof(g_libPath) - 1;
+                        memcpy(g_libPath, p, n);
+                        g_libPath[n] = '\0';
+                    }
+                    g_libClass = (int)Read<uint8_t>(start + 4);
+                }
                 else if (elf2 == 0) elf2 = start;
                 else if (elf3 == 0) elf3 = start;
             }
@@ -726,6 +741,12 @@ int main(int argc, char*argv[]){
     rxp::Log("target: libbase=0x%llx elf=0x%llx,0x%llx,0x%llx",
              (unsigned long long)libAddress, (unsigned long long)g_elf1,
              (unsigned long long)g_elf2, (unsigned long long)g_elf3);
+    rxp::Log("target: libpath=%s elfclass=%d (%s)",
+             g_libPath[0] ? g_libPath : "?", g_libClass,
+             g_libClass == 2 ? "64-bit" : g_libClass == 1 ? "32-bit" : "unknown");
+    if (g_libClass == 1)
+        rxp::Log("target: WARNING 32-bit game - this build reads 64-bit pointers "
+                 "and uses a 64-bit offset set, so the chain cannot resolve");
 
     /* AOB patches from <cfgdir>/patches.txt, with the game frozen only for the
      * duration of the write. No-op when the config is absent. */
@@ -747,6 +768,9 @@ int main(int argc, char*argv[]){
             if (p > 0 && p != target_pid) {
                 target_pid = p;
                 libAddress = FindCorrectLibBase();
+                rxp::Log("target: restarted pid=%d libbase=0x%llx class=%d path=%s",
+                         (int)p, (unsigned long long)libAddress, g_libClass,
+                         g_libPath[0] ? g_libPath : "?");
                 rxp::OnTarget(p, "libil2cpp.so");
             }
         }

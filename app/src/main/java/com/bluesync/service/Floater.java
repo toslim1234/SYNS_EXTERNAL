@@ -317,7 +317,12 @@ public class Floater extends Service {  // ← extends Service যোগ
         tv_title.setLetterSpacing(0.15f);
 
         TextView tv_sub = new TextView(context);
-        tv_sub.setText("● Free Fire Max v2.127.1");
+        String gameVer = "?";
+        try {
+            gameVer = context.getPackageManager()
+                    .getPackageInfo("com.dts.freefiremax", 0).versionName;
+        } catch (Exception ignored) { }
+        tv_sub.setText("● Free Fire Max v" + gameVer);
         tv_sub.setTextSize(9);
         tv_sub.setTextColor(COLOR_ONLINE);
         tv_sub.setLetterSpacing(0.08f);
@@ -701,6 +706,26 @@ public class Floater extends Service {  // ← extends Service যোগ
         statusTextBottom.setTextColor(COLOR_TEXT_GREY);
         statusTextBottom.setTypeface(null, Typeface.ITALIC);
 
+        // One-click full log copy, straight from the floating menu.
+        GradientDrawable bg_copy_log = roundRectStroke(COLOR_CLOSE_BTN, COLOR_ACCENT, 8, 1);
+        final TextView btn_copy_log = new TextView(context);
+        LinearLayout.LayoutParams copyLogLP = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, utils.FixDP(32));
+        copyLogLP.setMargins(0, 0, utils.FixDP(6), 0);
+        btn_copy_log.setLayoutParams(copyLogLP);
+        btn_copy_log.setPadding(utils.FixDP(10), 0, utils.FixDP(10), 0);
+        btn_copy_log.setText("COPY LOG");
+        btn_copy_log.setTextSize(9);
+        btn_copy_log.setTextColor(COLOR_ACCENT);
+        btn_copy_log.setTypeface(null, Typeface.BOLD);
+        btn_copy_log.setGravity(Gravity.CENTER);
+        btn_copy_log.setBackground(bg_copy_log);
+        btn_copy_log.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                copyFullLog(btn_copy_log);
+            }
+        });
+
         GradientDrawable bg_hide = roundRectStroke(COLOR_CLOSE_BTN, COLOR_ACCENT, 8, 1);
         final Button btn_hide = new Button(context);
         LinearLayout.LayoutParams hideLP = new LinearLayout.LayoutParams(
@@ -722,6 +747,7 @@ public class Floater extends Service {  // ← extends Service যোগ
 
         container_bottom.addView(statusDot);
         container_bottom.addView(statusTextBottom);
+        container_bottom.addView(btn_copy_log);
         container_bottom.addView(btn_hide);
 
         // ── Assemble hierarchy ────────────────────────────────────
@@ -817,6 +843,39 @@ public class Floater extends Service {  // ← extends Service যোগ
                 return false;
             }
         };
+    }
+
+    // ── One-click copy: full client + daemon + logcat snapshot ────────
+    private static void copyFullLog(final TextView button) {
+        final String label = "COPY LOG";
+        final Context ctx = context;
+        if (ctx == null) return;
+        if (button != null) {
+            if (!button.isEnabled()) return;
+            button.setEnabled(false);
+            button.setText("COPYING…");
+        }
+        RxLog.i("ui", "copy log requested (one click)");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String text = RxLog.snapshot(ctx, true);
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override public void run() {
+                        boolean ok = RxLog.copy(ctx, text);
+                        if (button != null) {
+                            button.setText(label);
+                            button.setEnabled(true);
+                        }
+                        Toast.makeText(ctx, ok
+                                ? "Log copied (" + text.length() + " chars)"
+                                : "Copy failed", Toast.LENGTH_SHORT).show();
+                        RxLog.i("ui", ok
+                                ? "log copied to clipboard (" + text.length() + " chars)"
+                                : "log copy failed");
+                    }
+                });
+            }
+        }).start();
     }
 
     // ── Diagnostic log: load a snapshot off the UI thread ─────────────
@@ -966,7 +1025,9 @@ public class Floater extends Service {  // ← extends Service যোগ
 
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
-                sw.setChecked(!sw.isChecked());
+                // toggle() broadcasts; setChecked() does not, and a silent
+                // visual flip was why tapping the label did nothing.
+                sw.toggle();
             }
         });
 
@@ -1163,8 +1224,16 @@ public class Floater extends Service {  // ← extends Service যোগ
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         for (Map.Entry<Integer, SwitchStyle> entry : switchViews.entrySet()) {
             boolean saved = prefs.getBoolean("sw_" + entry.getKey(), false);
-            if (saved != entry.getValue().isChecked()) {
+            boolean wasChecked = entry.getValue().isChecked();
+            if (saved != wasChecked) {
                 entry.getValue().setChecked(saved);
+            }
+            // SwitchStyle.setChecked() broadcasts with notify=false, so the
+            // onCheckedChanged listener never runs during restore. Without
+            // this call the switch shows ON after a restart while the native
+            // flag and the daemon stay OFF, and every toggle looks dead.
+            if (saved && !wasChecked) {
+                ChangesID(entry.getKey(), 0);
             }
         }
         for (Map.Entry<Integer, SeekBar> entry : seekbarViews.entrySet()) {
@@ -1179,8 +1248,11 @@ public class Floater extends Service {  // ← extends Service যোগ
         SharedPreferences.Editor editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
         editor.clear();
         editor.apply();
-        for (SwitchStyle sw : switchViews.values()) {
-            sw.setChecked(false);
+        for (Map.Entry<Integer, SwitchStyle> entry : switchViews.entrySet()) {
+            if (entry.getValue().isChecked()) {
+                entry.getValue().setChecked(false);
+                ChangesID(entry.getKey(), 0);
+            }
         }
         for (SeekBar sb : seekbarViews.values()) {
             sb.setProgress(0);

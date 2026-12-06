@@ -35,6 +35,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.InputStream;
 import android.os.AsyncTask;
@@ -184,6 +185,8 @@ public class Floater extends Service {  // ← extends Service যোগ
     public Floater(Context globContext) {
         context = globContext;
         utils = new Utils(context);
+        RxLog.init(context);
+        RxLog.i("ui", "Floater created");
         onCreate();
     }
 
@@ -256,6 +259,7 @@ public class Floater extends Service {  // ← extends Service যোগ
             @Override public void onClick(View view) {
                 icon_cheat.setVisibility(View.GONE);
                 container_menu.setVisibility(View.VISIBLE);
+                RxLog.i("ui", "menu opened");
             }
         });
 
@@ -348,10 +352,25 @@ public class Floater extends Service {  // ← extends Service যোগ
         tv_settings.setGravity(Gravity.CENTER);
         tv_settings.setBackground(settingsBg);
 
+        // Log icon: opens the diagnostic panel (daemon.log + client.log)
+        GradientDrawable logBtnBg = roundRectStroke(COLOR_ACCENT_DIM, COLOR_ACCENT, 6, 1);
+        final TextView tv_log = new TextView(context);
+        LinearLayout.LayoutParams logBtnLP = new LinearLayout.LayoutParams(
+            utils.FixDP(34), utils.FixDP(28));
+        logBtnLP.setMargins(utils.FixDP(6), 0, 0, 0);
+        tv_log.setLayoutParams(logBtnLP);
+        tv_log.setText("LOG");
+        tv_log.setTextSize(8);
+        tv_log.setTypeface(null, Typeface.BOLD);
+        tv_log.setTextColor(COLOR_ACCENT);
+        tv_log.setGravity(Gravity.CENTER);
+        tv_log.setBackground(logBtnBg);
+
         container_top.addView(accentBar);
         container_top.addView(icon_menu);
         container_top.addView(titleCol);
         container_top.addView(tv_badge);
+        container_top.addView(tv_log);
         container_top.addView(tv_settings);
 
         // ── Settings Page (inside FrameLayout, overlays features) ──────────────
@@ -469,6 +488,102 @@ public class Floater extends Service {  // ← extends Service যোগ
         settingsOverlay.addView(settingsDivider);
         settingsOverlay.addView(settingsScroll);
 
+        // ── Diagnostic Log Page (same overlay slot as settings) ────────────────
+        final LinearLayout logOverlay = new LinearLayout(context);
+        logOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        logOverlay.setOrientation(LinearLayout.VERTICAL);
+        logOverlay.setBackgroundColor(0xFF0A0808);
+        logOverlay.setVisibility(View.GONE);
+
+        LinearLayout logHeader = new LinearLayout(context);
+        logHeader.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, utils.FixDP(40)));
+        logHeader.setOrientation(LinearLayout.HORIZONTAL);
+        logHeader.setGravity(Gravity.CENTER_VERTICAL);
+        logHeader.setPadding(utils.FixDP(12), 0, utils.FixDP(8), 0);
+        GradientDrawable logHeaderBg = gradientBg(new int[]{0xFF1A0808, 0xFF2D0A0A}, 0);
+        logHeader.setBackground(logHeaderBg);
+
+        TextView tvLogTitle = new TextView(context);
+        tvLogTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        tvLogTitle.setText("◆ DIAGNOSTIC LOG");
+        tvLogTitle.setTextSize(11);
+        tvLogTitle.setTextColor(COLOR_ACCENT);
+        tvLogTitle.setTypeface(null, Typeface.BOLD);
+        tvLogTitle.setLetterSpacing(0.1f);
+
+        final TextView tvLogRefresh = new TextView(context);
+        LinearLayout.LayoutParams rfLP = new LinearLayout.LayoutParams(utils.FixDP(24), utils.FixDP(24));
+        rfLP.setMargins(0, 0, utils.FixDP(6), 0);
+        tvLogRefresh.setLayoutParams(rfLP);
+        tvLogRefresh.setText("↻");
+        tvLogRefresh.setTextSize(12);
+        tvLogRefresh.setTextColor(COLOR_ACCENT);
+        tvLogRefresh.setGravity(Gravity.CENTER);
+        tvLogRefresh.setBackground(roundRectStroke(COLOR_ACCENT_DIM, COLOR_ACCENT, 6, 1));
+
+        final TextView tvLogCopy = new TextView(context);
+        LinearLayout.LayoutParams lcLP = new LinearLayout.LayoutParams(utils.FixDP(44), utils.FixDP(24));
+        lcLP.setMargins(0, 0, utils.FixDP(6), 0);
+        tvLogCopy.setLayoutParams(lcLP);
+        tvLogCopy.setText("COPY");
+        tvLogCopy.setTextSize(8);
+        tvLogCopy.setTextColor(COLOR_ACCENT);
+        tvLogCopy.setTypeface(null, Typeface.BOLD);
+        tvLogCopy.setGravity(Gravity.CENTER);
+        tvLogCopy.setBackground(roundRectStroke(COLOR_ACCENT_DIM, COLOR_ACCENT, 6, 1));
+
+        final TextView tvLogClear = new TextView(context);
+        LinearLayout.LayoutParams lrLP = new LinearLayout.LayoutParams(utils.FixDP(34), utils.FixDP(24));
+        lrLP.setMargins(0, 0, utils.FixDP(6), 0);
+        tvLogClear.setLayoutParams(lrLP);
+        tvLogClear.setText("CLR");
+        tvLogClear.setTextSize(8);
+        tvLogClear.setTextColor(COLOR_ACCENT);
+        tvLogClear.setTypeface(null, Typeface.BOLD);
+        tvLogClear.setGravity(Gravity.CENTER);
+        tvLogClear.setBackground(roundRectStroke(COLOR_ACCENT_DIM, COLOR_ACCENT, 6, 1));
+
+        final TextView tvLogClose = new TextView(context);
+        tvLogClose.setLayoutParams(new LinearLayout.LayoutParams(utils.FixDP(24), utils.FixDP(24)));
+        tvLogClose.setText("✕");
+        tvLogClose.setTextSize(12);
+        tvLogClose.setTextColor(COLOR_ACCENT);
+        tvLogClose.setGravity(Gravity.CENTER);
+        tvLogClose.setBackground(roundRectStroke(COLOR_ACCENT_DIM, COLOR_ACCENT, 6, 1));
+
+        logHeader.addView(tvLogTitle);
+        logHeader.addView(tvLogRefresh);
+        logHeader.addView(tvLogCopy);
+        logHeader.addView(tvLogClear);
+        logHeader.addView(tvLogClose);
+
+        View logDivider = new View(context);
+        logDivider.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, utils.FixDP(2)));
+        GradientDrawable logDivGrad = gradientBg(
+            new int[]{COLOR_ACCENT_GLOW, COLOR_ACCENT_DIM, COLOR_ACCENT_GLOW}, 0);
+        logDivider.setBackground(logDivGrad);
+
+        final ScrollView logScroll = new ScrollView(context);
+        logScroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        final TextView tvLogBody = new TextView(context);
+        tvLogBody.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        tvLogBody.setTextSize(8);
+        tvLogBody.setTypeface(Typeface.MONOSPACE);
+        tvLogBody.setTextColor(COLOR_TEXT_GREY);
+        tvLogBody.setTextIsSelectable(true);
+        tvLogBody.setPadding(utils.FixDP(8), utils.FixDP(6), utils.FixDP(8), utils.FixDP(6));
+        tvLogBody.setText("Tap LOG to load diagnostics.");
+
+        logScroll.addView(tvLogBody);
+        logOverlay.addView(logHeader);
+        logOverlay.addView(logDivider);
+        logOverlay.addView(logScroll);
 
         // Glowing red divider under header
         View headerDivider = new View(context);
@@ -500,6 +615,7 @@ public class Floater extends Service {  // ← extends Service যোগ
         // ── Settings Page Swap ──────────────────
         tv_settings.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                logOverlay.setVisibility(View.GONE);
                 container_center.setVisibility(View.GONE);
                 settingsOverlay.setVisibility(View.VISIBLE);
             }
@@ -508,6 +624,46 @@ public class Floater extends Service {  // ← extends Service যোগ
         tvCloseSettings.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 settingsOverlay.setVisibility(View.GONE);
+                container_center.setVisibility(View.VISIBLE);
+            }
+        });
+
+        // ── Log Page Swap ────────────────────────
+        tv_log.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                container_center.setVisibility(View.GONE);
+                settingsOverlay.setVisibility(View.GONE);
+                logOverlay.setVisibility(View.VISIBLE);
+                RxLog.i("ui", "log panel opened");
+                refreshLog(tvLogBody, logScroll);
+            }
+        });
+
+        tvLogRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                refreshLog(tvLogBody, logScroll);
+            }
+        });
+
+        tvLogCopy.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean ok = RxLog.copy(context, tvLogBody.getText().toString());
+                Toast.makeText(context, ok ? "Log copied" : "Copy failed",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        tvLogClear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                RxLog.clear();
+                refreshLog(tvLogBody, logScroll);
+                Toast.makeText(context, "Log cleared", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        tvLogClose.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                logOverlay.setVisibility(View.GONE);
                 container_center.setVisibility(View.VISIBLE);
             }
         });
@@ -586,6 +742,7 @@ public class Floater extends Service {  // ← extends Service যোগ
 
         contentFrame.addView(container_center);
         contentFrame.addView(settingsOverlay);
+        contentFrame.addView(logOverlay);
 
         container_center.addView(scrollView_center);
         scrollView_center.addView(container_features);
@@ -660,6 +817,24 @@ public class Floater extends Service {  // ← extends Service যোগ
                 return false;
             }
         };
+    }
+
+    // ── Diagnostic log: load a snapshot off the UI thread ─────────────
+    private static void refreshLog(final TextView body, final ScrollView scroll) {
+        body.setText("loading…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String text = RxLog.snapshot(context, true);
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override public void run() {
+                        body.setText(text);
+                        scroll.post(new Runnable() {
+                            @Override public void run() { scroll.fullScroll(View.FOCUS_DOWN); }
+                        });
+                    }
+                });
+            }
+        }).start();
     }
 
     // ── addCategory with red theme ──────────────────────────────────────────────────
@@ -784,6 +959,7 @@ public class Floater extends Service {  // ← extends Service যোগ
         switchViews.put(ID, sw);
         sw.setOnCheckedChangeListener(new SwitchStyle.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(SwitchStyle view, boolean isChecked) {
+                RxLog.i("ui", "switch " + name + " (id=" + ID + ") -> " + isChecked);
                 ChangesID(ID, 0);
             }
         });
@@ -861,8 +1037,12 @@ public class Floater extends Service {  // ← extends Service যোগ
                 setSeekLabel(tvName, tvVal, name, i, type);
                 ChangesID(ID, i);
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
-            @Override public void onStopTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) {
+                RxLog.i("ui", "seek " + name + " (id=" + ID + ") drag start");
+            }
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                RxLog.i("ui", "seek " + name + " (id=" + ID + ") -> " + sb.getProgress());
+            }
         });
 
         col.addView(labelRow);

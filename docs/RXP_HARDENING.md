@@ -192,3 +192,40 @@ It needs only a C++17 compiler and Linux; no NDK.
 - Target is `com.dts.freefiremax` only. The package name is XOR-decoded at
   runtime, not stored as plaintext.
 - The firewall can make login fail by design; it is off by default.
+
+## Diagnostics: floating log panel
+
+The menu header now has a **LOG** button (next to the gear). It opens a
+scrollable panel with `COPY`, `CLR` (clear) and refresh, all inside the
+floating window, so nothing has to be pulled over `adb` to see why a toggle
+does nothing.
+
+Two files feed it, both in the app's private `files/rxp/` directory:
+
+| File | Written by | Contents |
+|---|---|---|
+| `client.log` | `RxLog.java` (app process) | constructor steps, root result, daemon copy/launch, menu open, every switch/seekbar action |
+| `daemon.log` | `Hardening.cpp` (`rxp::Log`) | daemon start, handshake, target pid, `libil2cpp` base and probe values, ESP stage transitions, every non-ESP request mode, exit reason |
+
+The panel also appends `logcat -d -s RXP` through `su` when it can, which
+covers the case where `daemon.log` has an SELinux label the app cannot read.
+
+How to read it:
+
+- `client.log` stops before `root ok` -> root was denied.
+- `copy ... -> false` -> the packaged `assets/sysmon` was stale or unreadable
+  (rebuild with `./build-native-assets.sh debug`).
+- `daemon launch requested` but no `daemon.log` and no `main: start` -> the
+  `su` exec failed or SELinux blocked exec of the data-dir binary.
+- `exit 4: target not found` -> the game package never appeared; check
+  `com.dts.freefiremax` is installed and was started.
+- `exit 5: libil2cpp base not found` -> the game is up but the library is not
+  mapped yet; restart the daemon after the match loads.
+- `esp: stage=0..2 players=0` -> the pointer chain broke; offsets are stale
+  for this game build.
+- `req: mode=N` lines show which toggles reached the daemon, so a UI toggle
+  that never appears there is a client-side problem, not an offset problem.
+
+Files are capped at 256 KB each and trimmed on `RxLog.init`. Clearing from the
+panel truncates both logs; the daemon re-creates `daemon.log` on its next line.
+

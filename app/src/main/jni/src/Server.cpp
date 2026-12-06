@@ -669,6 +669,8 @@ static pid_t WaitForTargetProcess(int attempts, useconds_t delayUs) {
     for (int i = 0; i < attempts; ++i) {
         pid_t pid = FindTargetProcess();
         if (pid > 0) return pid;
+        if (i == 0 || i % 20 == 0)
+            rxp::Log("target: still waiting (%d/%d)", i, attempts);
         usleep(delayUs);
     }
     return 0;
@@ -680,39 +682,55 @@ int main(int argc, char*argv[]){
     /* Config is needed before the optional memfd re-exec. Init() is cheap and
      * idempotent; it is called again after HardenProcess() forks. */
     rxp::Init(cfgdir);
+    rxp::Log("main: start pid=%d cfg=%s", (int)getpid(),
+             (cfgdir && *cfgdir) ? cfgdir : "(none)");
     if (rxp::CfgInt("memfd", 0) && !getenv("RXP_MEMFD_DONE")) {
         setenv("RXP_MEMFD_DONE", "1", 1);
+        rxp::Log("main: memfd re-exec requested");
         rxp::ReexecFromMemfd(argc, argv);
         /* exec failed (e.g. SELinux denies exec-from-memfd): keep running. */
+        rxp::Log("main: memfd re-exec failed, continuing from disk");
     }
 
     HardenProcess(argc > 0 ? argv[0] : nullptr);
     rxp::Init(cfgdir);
+    rxp::Log("main: daemonized pid=%d", (int)getpid());
     rxp::AntiFridaWatchdogStart();
     rxp::ApplyConfiguredFirewall();
     UnlinkSelf();
 
     if (InitServer() != 0) {
+        rxp::Log("exit 2: InitServer failed");
         return 2;
     }
     if (!server.Accept()) {
+        rxp::Log("exit 3: client handshake failed");
         return 3;
     }
+    rxp::Log("client: handshake ok");
 
     // The game may still be loading when the menu starts the daemon.
+    rxp::Log("target: waiting for game process");
     target_pid = WaitForTargetProcess(60, 500000);
     if (target_pid <= 0) {
+        rxp::Log("exit 4: target not found in 30s");
         return 4;
     }
+    rxp::Log("target: pid=%d", (int)target_pid);
 
     libAddress = FindCorrectLibBase();
     if (libAddress == 0) {
+        rxp::Log("exit 5: libil2cpp base not found");
         return 5;
     }
+    rxp::Log("target: libbase=0x%llx elf=0x%llx,0x%llx,0x%llx",
+             (unsigned long long)libAddress, (unsigned long long)g_elf1,
+             (unsigned long long)g_elf2, (unsigned long long)g_elf3);
 
     /* AOB patches from <cfgdir>/patches.txt, with the game frozen only for the
      * duration of the write. No-op when the config is absent. */
     rxp::OnTarget(target_pid, "libil2cpp.so");
+    rxp::Log("patches: OnTarget done");
 
     static bool aimSilentStarted = false;
     if (!aimSilentStarted) { 
@@ -735,9 +753,19 @@ int main(int argc, char*argv[]){
     }).detach();
 
     Request request{};
+    int lastStage = -2;
+    int lastPlayers = -1;
     while (server.receive(&request, sizeof(request)) > 0) {
         Response SendResponse{};
-        
+
+        /* Every non-ESP request is a user action: log it, so a toggle that
+         * never reaches the daemon is distinguishable from a broken offset.
+         * ESP runs per frame and is logged on stage transitions below. */
+        if (request.Mode != Mode::EspMode)
+            rxp::Log("req: mode=%d on=%d value=%d f=%g",
+                     (int)request.Mode, (int)request.m_IsOn,
+                     (int)request.value, (double)request.fvalue);
+
         if (request.Mode == Mode::InitMode || request.Mode == Mode::HackMode) {
             SendResponse.Success = true;
         } else if (request.Mode == Mode::EspMode) {
@@ -745,6 +773,29 @@ int main(int argc, char*argv[]){
             g_screenHeight = request.ScreenHeight;
             CreateDataList(SendResponse);
             SendResponse.Success = true;
+
+            /* Offset diagnostics: only log transitions, so a broken chain is
+             * visible in the floating log without flooding it. */
+            if (SendResponse.Stage != lastStage ||
+                SendResponse.PlayerCount != lastPlayers) {
+                lastStage = SendResponse.Stage;
+                lastPlayers = SendResponse.PlayerCount;
+                rxp::Log("esp: stage=%d players=%d lib=0x%llx p=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx",
+                         SendResponse.Stage, SendResponse.PlayerCount,
+                         (unsigned long long)libAddress,
+                         (unsigned long long)SendResponse.Probe[0],
+                         (unsigned long long)SendResponse.Probe[1],
+                         (unsigned long long)SendResponse.Probe[2],
+                         (unsigned long long)SendResponse.Probe[3],
+                         (unsigned long long)SendResponse.Probe[4],
+                         (unsigned long long)SendResponse.Probe[5],
+                         (unsigned long long)SendResponse.Probe[6],
+                         (unsigned long long)SendResponse.Probe[7],
+                         (unsigned long long)SendResponse.Probe[8],
+                         (unsigned long long)SendResponse.Probe[9],
+                         (unsigned long long)SendResponse.Probe[10],
+                         (unsigned long long)SendResponse.Probe[11]);
+            }
         } else if (request.Mode == 3) {
             Actived.activar = request.m_IsOn;
             SendResponse.Success = true;
@@ -781,6 +832,8 @@ int main(int argc, char*argv[]){
         } else if(request.Mode == 67) {
             cfg::mods::spin_speed = request.fvalue > 0.0f ? request.fvalue : (float)request.value;
             SendResponse.Success = true;
+        } else {
+            rxp::Log("req: unhandled mode=%d", (int)request.Mode);
         }
         server.send((void*)& SendResponse, sizeof(SendResponse));
     }

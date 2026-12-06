@@ -109,6 +109,7 @@ const char *kFridaNeedles[] = {
 #include "HardeningRules.inc"
 
 std::string g_cfgdir;
+std::string g_log_path;
 char g_cfg_keys[24][32];
 int  g_cfg_vals[24];
 int  g_cfg_count;
@@ -131,15 +132,35 @@ struct Pat {
     size_t  len;
 };
 
+void append_log_file(const char *line)
+{
+    if (g_log_path.empty()) return;
+    /* Open/append/close per line: fork-safe, no fd to inherit, and the app can
+     * unlink the file while the daemon keeps running. */
+    int fd = open(g_log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    size_t left = strlen(line);
+    const char *p = line;
+    while (left > 0) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        p += w;
+        left -= (size_t)w;
+    }
+    close(fd);
+}
+
 void logf(const char *fmt, ...)
 {
-    /* __android_log_print has no vprintf variant; format into a buffer. */
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
+    Log("%s", buf);
 }
 
 char *read_text(const char *path)
@@ -719,9 +740,37 @@ void *frida_watchdog(void *)
 
 } // namespace
 
+void Log(const char *fmt, ...)
+{
+    char buf[1200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    /* Logcat line without a trailing newline, file line with one. */
+    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
+    if (buf[0]) {
+        size_t n = strlen(buf);
+        if (n + 1 < sizeof(buf)) {
+            buf[n++] = '\n';
+            buf[n] = 0;
+        }
+    }
+    append_log_file(buf);
+}
+
 void Init(const char *cfgdir)
 {
     g_cfgdir = cfgdir ? cfgdir : "";
+    if (!g_cfgdir.empty()) {
+        g_log_path = g_cfgdir + "/daemon.log";
+        /* Keep one previous run's worth of history: only rotate when the file
+         * has grown past 1 MB. The app's CLEAR button unlinks it. */
+        struct stat st;
+        if (stat(g_log_path.c_str(), &st) == 0 && st.st_size > 1024 * 1024)
+            truncate(g_log_path.c_str(), 0);
+    }
     cfg_read_file(cfgdir);
 
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);

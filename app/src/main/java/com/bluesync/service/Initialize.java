@@ -23,8 +23,12 @@ public class Initialize {
     private static final String TARGET_PACKAGE = "com.dts.freefiremax";
 
     public Initialize(final Context context) {
+        RxLog.init(context);
+        RxLog.i("init", "constructor: target=" + TARGET_PACKAGE);
+
         // Load the native library
         System.loadLibrary("sysinfo");
+        RxLog.i("init", "libsysinfo loaded");
 
         // 1. Launch Free Fire MAX
         try {
@@ -32,11 +36,14 @@ public class Initialize {
             Intent launchIntent = packageManager.getLaunchIntentForPackage(TARGET_PACKAGE);
             if (launchIntent != null) {
                 context.startActivity(launchIntent);
+                RxLog.i("init", "game launch intent sent");
             } else {
                 Log.e(TAG, "Game package not found!");
+                RxLog.i("init", "target package NOT installed: " + TARGET_PACKAGE);
                 Toast.makeText(context, "Free Fire MAX not installed", Toast.LENGTH_LONG).show();
             }
         } catch (Exception e) {
+            RxLog.i("init", "launch exception: " + e);
             e.printStackTrace();
         }
 
@@ -47,21 +54,27 @@ public class Initialize {
                 try {
                     String outPath = context.getFilesDir().getPath();
                     String daemonPath = outPath + "/" + daemonEXE;
+                    RxLog.i("init", "files dir=" + outPath);
 
                     // A. Root is mandatory. Fail loudly instead of silently doing nothing.
                     if (!hasRoot()) {
+                        RxLog.i("init", "root check FAILED: su -c id returned non-zero");
                         showRootError(context);
                         return;
                     }
+                    RxLog.i("init", "root ok");
 
                     // B. Copy the daemon. The running daemon unlinks its own
                     //    binary, so normally the path is free. If a previous
                     //    build still has it open, kill it once and retry.
                     boolean success = CopyFromAssets(context, outPath, daemonEXE);
+                    RxLog.i("init", "copy " + daemonEXE + " -> " + success);
                     if (!success) {
+                        RxLog.i("init", "copy failed, killing stale daemon and retrying");
                         Runtime.getRuntime().exec(new String[]{"su", "-c", "killall -9 " + daemonEXE}).waitFor();
                         Thread.sleep(300);
                         success = CopyFromAssets(context, outPath, daemonEXE);
+                        RxLog.i("init", "copy retry -> " + success);
                     }
 
                     if (success) {
@@ -69,11 +82,16 @@ public class Initialize {
                         //    list and policy are not world-readable. The daemon
                         //    runs as root and can read the app's own files dir.
                         String cfgDir = ensureConfig(context, outPath);
+                        RxLog.i("init", "cfg dir=" + cfgDir
+                                + " conf=" + new File(cfgDir, "rxp.conf").length() + "B"
+                                + " patches=" + new File(cfgDir, "patches.txt").length() + "B");
 
                         // D. One shell: owner-only permissions, then replace the
                         //    shell with the daemon (single root invocation).
                         String launch = "chmod 700 " + daemonPath + " ; exec " + daemonPath + " " + cfgDir;
+                        RxLog.i("init", "launch: " + launch);
                         Runtime.getRuntime().exec(new String[]{"su", "-c", launch});
+                        RxLog.i("init", "daemon launch requested");
 
                         // F. Return to Main Thread to show the Floater/Menu
                         new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -81,14 +99,17 @@ public class Initialize {
                             public void run() {
                                 Toast.makeText(context, "Menu Initialized!", Toast.LENGTH_SHORT).show();
                                 new Floater(context);
+                                RxLog.i("init", "floating menu created");
                             }
                         });
                     } else {
                         Log.e(TAG, "Failed to copy daemon from assets");
+                        RxLog.i("init", "FATAL: daemon copy failed, menu not started");
                     }
 
                 } catch (Exception e) {
                     Log.e(TAG, "Error in background init: " + e.getMessage());
+                    RxLog.i("init", "background init exception: " + e);
                     e.printStackTrace();
                 }
             }
@@ -139,6 +160,7 @@ public class Initialize {
             out.write(s.getBytes("UTF-8"));
         } catch (IOException e) {
             Log.e(TAG, "cfg write " + f.getName() + ": " + e.getMessage());
+            RxLog.i("init", "cfg write failed " + f.getName() + ": " + e);
         } finally {
             try { if (out != null) out.close(); } catch (IOException ignored) { }
         }
@@ -155,6 +177,7 @@ public class Initialize {
 
     private static void showRootError(final Context context) {
         Log.e(TAG, "Root not available");
+        RxLog.i("init", "root not available: menu will not start");
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {

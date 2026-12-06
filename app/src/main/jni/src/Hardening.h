@@ -44,6 +44,10 @@ void SpoofThreadNames(void);
 void AntiFridaWatchdogStart(void);
 int  AntiFridaHits(void);
 
+/* Diagnostic log. Writes to logcat tag RXP and, once Init() has a config dir,
+ * appends to <cfgdir>/daemon.log so the floating panel can show it. */
+void Log(const char *fmt, ...);
+
 /* Re-exec this binary from an anonymous memfd (no on-disk path). */
 int  ReexecFromMemfd(int argc, char **argv);
 

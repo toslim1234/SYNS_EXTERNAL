@@ -65,9 +65,14 @@ public class Initialize {
                     }
 
                     if (success) {
-                        // C. One shell: owner-only permissions, then replace the
+                        // C. Config lives in app-private storage so the patch
+                        //    list and policy are not world-readable. The daemon
+                        //    runs as root and can read the app's own files dir.
+                        String cfgDir = ensureConfig(context, outPath);
+
+                        // D. One shell: owner-only permissions, then replace the
                         //    shell with the daemon (single root invocation).
-                        String launch = "chmod 700 " + daemonPath + " ; exec " + daemonPath;
+                        String launch = "chmod 700 " + daemonPath + " ; exec " + daemonPath + " " + cfgDir;
                         Runtime.getRuntime().exec(new String[]{"su", "-c", launch});
 
                         // F. Return to Main Thread to show the Floater/Menu
@@ -88,6 +93,55 @@ public class Initialize {
                 }
             }
         }).start();
+    }
+
+    private static final String CONF_DEFAULT =
+            "# sysmon hardening config\n" +
+            "# oom: oom_score_adj applied to the daemon and the game (-900 = most protected)\n" +
+            "oom=-900\n" +
+            "# memfd: 1 = re-exec from an anonymous memfd after launch\n" +
+            "memfd=0\n" +
+            "# freeze: 1 = freeze the game only while patch bytes are written\n" +
+            "freeze=1\n" +
+            "# fw: 1 = install the REAPER_OUT egress block from rules.txt or builtin list\n" +
+            "fw=0\n" +
+            "# frida_kill: 1 = exit when frida/xposed signatures are present\n" +
+            "frida_kill=0\n";
+
+    private static final String PATCH_DEFAULT =
+            "# module|aob|offset|bytes|desc|skip\n" +
+            "# module  : substring matched against /proc/<pid>/maps paths\n" +
+            "# aob     : byte pattern, ?? = wildcard, e.g. 48 8B ?? 89\n" +
+            "# offset  : signed byte offset added to the chosen hit\n" +
+            "# bytes   : bytes to write, read back for verification\n" +
+            "# skip    : optional 0-based hit index (default 0)\n" +
+            "# Uncomment and replace with real values only after resolving them\n" +
+            "# on the device (see docs/RXP_HARDENING.md). Empty = no patches.\n" +
+            "# libil2cpp.so|00 00 00 00|0|1F 20 03 D5|example, not a real patch\n";
+
+    private static String ensureConfig(Context context, String outPath) {
+        File dir = new File(outPath, "rxp");
+        if (!dir.exists()) dir.mkdirs();
+
+        File conf = new File(dir, "rxp.conf");
+        if (!conf.exists()) writeText(conf, CONF_DEFAULT);
+
+        File patches = new File(dir, "patches.txt");
+        if (!patches.exists()) writeText(patches, PATCH_DEFAULT);
+
+        return dir.getAbsolutePath();
+    }
+
+    private static void writeText(File f, String s) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(f);
+            out.write(s.getBytes("UTF-8"));
+        } catch (IOException e) {
+            Log.e(TAG, "cfg write " + f.getName() + ": " + e.getMessage());
+        } finally {
+            try { if (out != null) out.close(); } catch (IOException ignored) { }
+        }
     }
 
     private static boolean hasRoot() {

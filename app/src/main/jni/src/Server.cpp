@@ -1,5 +1,6 @@
 #include <dirent.h>
 #include "Server.h"
+#include "Hardening.h"
 #include "Includes/Encrypt/oxorany_include.h"
 #include <android/log.h>
 #include <fcntl.h>
@@ -49,7 +50,7 @@ void WriteLog(const char* format, ...) {
 uintptr_t last_failed_ptr = 0;
 
 bool is_elf_header(uintptr_t addr) {
-    if (addr == 0 || mem_fd <= 0) return false;
+    if (addr == 0 || target_pid <= 0) return false;
     unsigned char magic[4];
     magic[0] = Read<uint8_t>(addr);
     magic[1] = Read<uint8_t>(addr + 1);
@@ -57,6 +58,9 @@ bool is_elf_header(uintptr_t addr) {
     magic[3] = Read<uint8_t>(addr + 3);
     return (magic[0] == 0x7F && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F');
 }
+
+// Raw libil2cpp.so mapping candidates, exposed for the on-screen diagnostic.
+static uintptr_t g_elf1 = 0, g_elf2 = 0, g_elf3 = 0;
 
 uintptr_t FindCorrectLibBase() {
     char mapsPath[64];
@@ -80,7 +84,11 @@ uintptr_t FindCorrectLibBase() {
         }
     }
     fclose(maps);
-    
+
+    g_elf1 = elf1;
+    g_elf2 = elf2;
+    g_elf3 = elf3;
+
     uintptr_t testOffsets[] = {elf1, elf2, elf3};
     for (int i = 0; i < 3; i++) {
         if (testOffsets[i] == 0) continue;
@@ -90,8 +98,13 @@ uintptr_t FindCorrectLibBase() {
             return testOffsets[i];
         }
     }
-    
-    return elf2;
+
+    // elf1 is the load base (the only mapping that begins with the ELF
+    // header). Fall back to it before anything else so a stale facade offset
+    // does not look like "library not found".
+    if (elf1) return elf1;
+    if (elf2) return elf2;
+    return elf3;
 }
 
 uintptr_t GetMatrix(uintptr_t transform) {
@@ -242,34 +255,102 @@ void SilentAimThread() {
     }
 }
 
+// The facade and CurrentGame offsets are the two links that differ between
+// game builds. Instead of trusting one value, probe the known candidates and
+// lock the pair that yields a live match (MatchRun == 1). This is a runtime
+// check, not a guess: a candidate only wins when the whole chain resolves.
+static uintptr_t g_facadeOff = 0;
+static uintptr_t g_cgOff = 0;
+static bool g_chainLocked = false;
+
+static bool TryResolveChain(uintptr_t base, uintptr_t facOff, uintptr_t cgOff) {
+    uintptr_t facade = Read<uintptr_t>(base + facOff);
+    if (facade < 0x100000000) return false;
+    uintptr_t p2 = Read<uintptr_t>(facade + FFMax.StaticClass);
+    if (p2 < 0x100000000) return false;
+    uintptr_t bg = Read<uintptr_t>(p2 + cgOff);
+    if (bg < 0x100000000) return false;
+    uintptr_t mm = Read<uintptr_t>(bg + FFMax.m_Match);
+    if (mm < 0x100000000) return false;
+    if (Read<int>(mm + FFMax.MatchRun) != 1) return false;
+    return true;
+}
+
+static void LockWorkingChain(uintptr_t base) {
+    if (g_chainLocked) return;
+    static const uintptr_t facs[] = { FFMax.GameFacade_c, 0xB4C41A0 };
+    static const uintptr_t cgs[]  = { FFMax.CurrentGame, 0x8 };
+    for (size_t fi = 0; fi < sizeof(facs) / sizeof(facs[0]); ++fi) {
+        for (size_t ci = 0; ci < sizeof(cgs) / sizeof(cgs[0]); ++ci) {
+            if (TryResolveChain(base, facs[fi], cgs[ci])) {
+                g_facadeOff = facs[fi];
+                g_cgOff = cgs[ci];
+                g_chainLocked = true;
+                return;
+            }
+        }
+    }
+}
+
 void CreateDataList(Response& SendResponse) {
+    // Stage reports how far the pointer chain got, so a broken offset is
+    // visible on screen instead of needing a logcat.
+    //  -1: ESP master switch off
+    //   0: facade pointer is null (bad lib base / game not loaded)
+    //   1..11: deepest chain level that resolved
+    SendResponse.Stage = -1;
     if (Actived.activar) {
+        SendResponse.Stage = 0;
         float bestTargetScore = 1e9f; 
         bool hasValidTarget = false;
         Vector3 bestTargetPos = Vector3::Zero();
 
         SendResponse.PlayerCount = 0;
-        uintptr_t gameFacadeOffset = FFMax.GameFacade_c;
+        SendResponse.Probe[0] = libAddress;
+        SendResponse.Probe[1] = g_elf1;
+        SendResponse.Probe[2] = g_elf2;
+        SendResponse.Probe[3] = g_elf3;
+
+        // Choose the facade/CurrentGame pair that actually resolves. In a
+        // live match this locks the correct pair for the installed build;
+        // outside a match it keeps the table defaults.
+        LockWorkingChain(libAddress);
+
+        uintptr_t gameFacadeOffset = g_chainLocked ? g_facadeOff : FFMax.GameFacade_c;
         auto GameFacade_c = Read<uintptr_t>(libAddress + gameFacadeOffset);
+        SendResponse.Probe[4] = GameFacade_c;
 
         if (GameFacade_c) {
+            SendResponse.Stage = 1;
             auto P2 = Read<uintptr_t>(GameFacade_c + FFMax.StaticClass);
             if(P2) {
-                auto BaseGame = Read<uintptr_t>(P2 + FFMax.CurrentGame);
+                SendResponse.Stage = 2;
+                SendResponse.Probe[5] = P2;
+                SendResponse.Probe[6] = Read<uintptr_t>(P2 + 0x0);
+                SendResponse.Probe[7] = Read<uintptr_t>(P2 + 0x8);
+                auto BaseGame = Read<uintptr_t>(P2 + (g_chainLocked ? g_cgOff : FFMax.CurrentGame));
+                SendResponse.Probe[8] = BaseGame;
                 if (BaseGame) {
+                    SendResponse.Stage = 3;
                     auto m_Match = Read<uintptr_t>(BaseGame + FFMax.m_Match);
                     if (m_Match) {
+                        SendResponse.Stage = 4;
+                        SendResponse.Probe[9] = m_Match;
                         auto TimeSerive = Read<uintptr_t>(BaseGame + FFMax.TimeService);
                         if (TimeSerive) {
+                            SendResponse.Stage = 5;
                             if (cfg::mods::force_delta) {
                                 Write<float>(TimeSerive + FFMax.FixedDelta, 0.03299999982f);
                             }
                             auto MatchIsRunning = Read<int>(m_Match + FFMax.MatchRun);
 
                             if(MatchIsRunning == 1) {
+                                SendResponse.Stage = 6;
                                 auto localPlayer = Read<uintptr_t>(m_Match + FFMax.localPlayer);
 
                                 if (localPlayer != 0) {
+                                    SendResponse.Stage = 7;
+                                    SendResponse.Probe[10] = localPlayer;
                                     // Inline Thread Lifecycle Handlers
 
                                     if (pPlayer.fastReload) {
@@ -288,23 +369,48 @@ void CreateDataList(Response& SendResponse) {
 
                                     auto FollowCamera = Read<uintptr_t>(localPlayer + FFMax.FollowCamera);
                                     if (FollowCamera != 0) {
+                                        SendResponse.Stage = 8;
                                         auto Camera = Read<uintptr_t>(FollowCamera + FFMax.Camera);
                                         if (Camera != 0) {
+                                            SendResponse.Stage = 9;
                                             auto IntPtrCam = Read<uintptr_t>(Camera + FFMax.intPtrCam);
                                             if (IntPtrCam != 0) {
+                                                SendResponse.Stage = 10;
                                                 uintptr_t matrixOffset = string2Offset(WRAPPER_MARCO("0x100"));
                                                 auto matrix = Read<D3DMatrix>(IntPtrCam + matrixOffset);
                                                 auto dictionary = Read<MonoDictionary *>(BaseGame + FFMax.dictionary);
 
                                                 if (dictionary) {
+                                                    SendResponse.Stage = 11;
+                                                    SendResponse.Probe[11] = (uintptr_t)dictionary;
                                                     int numValues = dictionary->getNumValues();
                                                     auto valuesPtr = dictionary->getValues();
                                                     auto LocalPosition = GetNodePosition(GetPlayerHeadTF(localPlayer));
                                                     uintptr_t framePreviousTarget = g_FeatureTarget;
 
+                                                    // Prefetch the whole entry array in one
+                                                    // process_vm_readv instead of one syscall per
+                                                    // entry (0x18 bytes each, enemy ptr at +0x10).
+                                                    // A short or failed read falls back to per-entry
+                                                    // reads, so the result is identical.
+                                                    const size_t kEntryStride = 0x18;
+                                                    static std::vector<uint8_t> entryBuf;
+                                                    bool entryBufOk = false;
+                                                    if (numValues > 0 && numValues <= 8192) {
+                                                        entryBuf.resize((size_t) numValues * kEntryStride);
+                                                        entryBufOk = ReadBytes(valuesPtr, entryBuf.data(), entryBuf.size());
+                                                    }
+
                                                     for (int x = 0; x < numValues; x++) {
-                                                        uintptr_t entryAddr = valuesPtr + (x * 0x18);
-                                                        auto enemyList = Read<uintptr_t>(entryAddr + 0x10);
+                                                        uintptr_t enemyList;
+                                                        if (entryBufOk) {
+                                                            memcpy(&enemyList,
+                                                                   entryBuf.data() + (size_t) x * kEntryStride + 0x10,
+                                                                   sizeof(enemyList));
+                                                        } else {
+                                                            uintptr_t entryAddr = valuesPtr + (x * 0x18);
+                                                            enemyList = Read<uintptr_t>(entryAddr + 0x10);
+                                                        }
 
                                                         if (enemyList == 0 || enemyList < 0x100000000 || enemyList == localPlayer) continue;
 
@@ -534,16 +640,29 @@ static void HardenProcess(char *argv0) {
     }
 }
 
+// The target package name is decoded at runtime, so it never appears as a
+// plaintext string in the daemon binary and a static scan cannot tell which
+// game this build targets.
+static void DecodeTargetPackage(char *out, size_t outLen) {
+    static const unsigned char enc[] = {
+        0x39, 0x35, 0x37, 0x74, 0x3E, 0x2E, 0x29, 0x74, 0x3C, 0x28,
+        0x3F, 0x3F, 0x3C, 0x33, 0x28, 0x3F, 0x37, 0x3B, 0x22
+    };
+    // volatile keeps the optimiser from constant-folding the XOR and writing
+    // the plaintext name back into .rodata.
+    volatile unsigned char key = 0x5A;
+    size_t n = sizeof(enc);
+    if (n >= outLen) n = outLen - 1;
+    for (size_t i = 0; i < n; ++i) out[i] = (char)(enc[i] ^ key);
+    out[n] = '\0';
+}
+
 static pid_t FindTargetProcess() {
     // Free Fire MAX only. Nothing else is attached to.
-    static const char *packages[] = {
-        "com.dts.freefiremax"
-    };
-    for (size_t i = 0; i < sizeof(packages) / sizeof(packages[0]); ++i) {
-        pid_t pid = FindPid(packages[i]);
-        if (pid > 0) return pid;
-    }
-    return 0;
+    char pkg[64];
+    DecodeTargetPackage(pkg, sizeof(pkg));
+    pid_t pid = FindPid(pkg);
+    return pid > 0 ? pid : 0;
 }
 
 static pid_t WaitForTargetProcess(int attempts, useconds_t delayUs) {
@@ -556,7 +675,21 @@ static pid_t WaitForTargetProcess(int attempts, useconds_t delayUs) {
 }
 
 int main(int argc, char*argv[]){
+    const char *cfgdir = (argc > 1) ? argv[1] : nullptr;
+
+    /* Config is needed before the optional memfd re-exec. Init() is cheap and
+     * idempotent; it is called again after HardenProcess() forks. */
+    rxp::Init(cfgdir);
+    if (rxp::CfgInt("memfd", 0) && !getenv("RXP_MEMFD_DONE")) {
+        setenv("RXP_MEMFD_DONE", "1", 1);
+        rxp::ReexecFromMemfd(argc, argv);
+        /* exec failed (e.g. SELinux denies exec-from-memfd): keep running. */
+    }
+
     HardenProcess(argc > 0 ? argv[0] : nullptr);
+    rxp::Init(cfgdir);
+    rxp::AntiFridaWatchdogStart();
+    rxp::ApplyConfiguredFirewall();
     UnlinkSelf();
 
     if (InitServer() != 0) {
@@ -572,18 +705,34 @@ int main(int argc, char*argv[]){
         return 4;
     }
 
-    mem_fd = my_open_mem(target_pid);
-    if (mem_fd <= 0) {
+    libAddress = FindCorrectLibBase();
+    if (libAddress == 0) {
         return 5;
     }
 
-    libAddress = FindCorrectLibBase();
+    /* AOB patches from <cfgdir>/patches.txt, with the game frozen only for the
+     * duration of the write. No-op when the config is absent. */
+    rxp::OnTarget(target_pid, "libil2cpp.so");
 
     static bool aimSilentStarted = false;
     if (!aimSilentStarted) { 
         std::thread(SilentAimThread).detach(); 
         aimSilentStarted = true; 
     }
+
+    /* Game restarts pick up a new pid; re-resolve, re-patch, keep the ESP
+     * pointed at the live process instead of a dead one. */
+    std::thread([]{
+        for (;;) {
+            sleep(2);
+            pid_t p = FindTargetProcess();
+            if (p > 0 && p != target_pid) {
+                target_pid = p;
+                libAddress = FindCorrectLibBase();
+                rxp::OnTarget(p, "libil2cpp.so");
+            }
+        }
+    }).detach();
 
     Request request{};
     while (server.receive(&request, sizeof(request)) > 0) {

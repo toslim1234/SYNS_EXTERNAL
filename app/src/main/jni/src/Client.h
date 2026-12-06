@@ -37,6 +37,11 @@ struct PlayerData {
 struct Response {
     bool Success;
     int PlayerCount;
+    // Diagnostic payload. Stage is the deepest pointer-chain level the daemon
+    // reached; Probe holds the raw values at each link so a broken offset is
+    // visible on screen without a logcat. Remove both once offsets are locked.
+    int Stage;
+    uintptr_t Probe[12];
     PlayerData Players[maxplayerCount];
 };
 

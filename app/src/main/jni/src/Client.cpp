@@ -168,7 +168,12 @@ void DrawESP(ESP esp) {
     auto screenHeight = esp.getHeight();
     auto screenWidth = esp.getWidth();
     
-    if (!isConnected()) return;
+    if (!isConnected()) {
+        // DIAGNOSTIC: daemon never connected (FIFO/handshake failed).
+        esp.DrawText(Color(255, 60, 60, 255), "DBG: daemon not connected",
+                      Vector2(20, 120), 26.0f);
+        return;
+    }
 
     // --- DRAW PLAYER COUNT ---
     DrawPlayerCounts(esp);
@@ -179,6 +184,37 @@ void DrawESP(ESP esp) {
     }
 
     auto response = getData(screenWidth, screenHeight);
+
+    // DIAGNOSTIC: pointer-chain dump. Stage = deepest link reached
+    // (-1 master off, 0 facade null, 1..11 chain). Probe[0..11] hold the raw
+    // values so a wrong offset is identifiable from one screenshot:
+    //   P0 lib  P1..P3 elf1/2/3  P4 facade  P5 P2
+    //   P6 Read(P2+0x0)  P7 Read(P2+0x8)  P8 BaseGame
+    //   P9 m_Match  P10 localPlayer  P11 dictionary
+    // Remove this block once the offsets are confirmed on-device.
+    if (!Actived.activar) {
+        esp.DrawText(Color(255, 170, 0, 255), "DBG: 'Enable Functions' is OFF",
+                      Vector2(20, 120), 24.0f);
+    } else if (response.PlayerCount <= 0) {
+        char l0[128], l1[128], l2[128], l3[128];
+        snprintf(l0, sizeof(l0), "DBG st=%d lib=%lx", response.Stage,
+                 (unsigned long)response.Probe[0]);
+        snprintf(l1, sizeof(l1), "elf %lx %lx %lx",
+                 (unsigned long)response.Probe[1], (unsigned long)response.Probe[2],
+                 (unsigned long)response.Probe[3]);
+        snprintf(l2, sizeof(l2), "fac=%lx P2=%lx 0=%lx 8=%lx",
+                 (unsigned long)response.Probe[4], (unsigned long)response.Probe[5],
+                 (unsigned long)response.Probe[6], (unsigned long)response.Probe[7]);
+        snprintf(l3, sizeof(l3), "B=%lx M=%lx L=%lx D=%lx",
+                 (unsigned long)response.Probe[8], (unsigned long)response.Probe[9],
+                 (unsigned long)response.Probe[10], (unsigned long)response.Probe[11]);
+        Color dc(255, 60, 60, 255);
+        esp.DrawText(dc, l0, Vector2(20, 120), 22.0f);
+        esp.DrawText(dc, l1, Vector2(20, 146), 22.0f);
+        esp.DrawText(dc, l2, Vector2(20, 172), 22.0f);
+        esp.DrawText(dc, l3, Vector2(20, 198), 22.0f);
+    }
+
     if (!response.Success || response.PlayerCount <= 0) return;
 
     float globalThickness = 2.0f;

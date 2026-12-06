@@ -27,13 +27,45 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+// Channel file names are stored XOR-encoded and decoded on first use, so the
+// fixed strings are not present as plaintext in the shipped binaries.
+static inline void pmDecodeName(const unsigned char *enc, size_t n, char *out) {
+    // volatile keeps the optimiser from constant-folding the XOR and putting
+    // the plaintext names back into .rodata.
+    volatile unsigned char key = 0x5A;
+    for (size_t i = 0; i < n; ++i) out[i] = (char)(enc[i] ^ key);
+    out[n] = '\0';
+}
+
 // One-shot capability file inside the app private files dir.
-static const char *const pmRendezvousName = ".sdt";
+static inline const char *pmRendezvousName() {
+    static char buf[8]; static bool done = false;
+    if (!done) {
+        static const unsigned char e[] = {0x74, 0x29, 0x3E, 0x2E};
+        pmDecodeName(e, sizeof(e), buf); done = true;
+    }
+    return buf;
+}
 
 // Channel file names. Both live next to the daemon binary in the app private
 // files dir, so they share its 0700 directory protection.
-static const char *const pmChanInName  = ".sdi";   // app   -> daemon
-static const char *const pmChanOutName = ".sdo";   // daemon -> app
+static inline const char *pmChanInName() {   // app -> daemon
+    static char buf[8]; static bool done = false;
+    if (!done) {
+        static const unsigned char e[] = {0x74, 0x29, 0x3E, 0x33};
+        pmDecodeName(e, sizeof(e), buf); done = true;
+    }
+    return buf;
+}
+
+static inline const char *pmChanOutName() {  // daemon -> app
+    static char buf[8]; static bool done = false;
+    if (!done) {
+        static const unsigned char e[] = {0x74, 0x29, 0x3E, 0x35};
+        pmDecodeName(e, sizeof(e), buf); done = true;
+    }
+    return buf;
+}
 
 static inline bool pmIsHex(const char *s, size_t len) {
     if (!s || strlen(s) != len) return false;
@@ -106,14 +138,14 @@ static inline bool pmAppFilesDir(char *out, size_t outLen) {
 }
 
 static inline bool pmTokenPath(char *out, size_t outLen, const char *dir) {
-    int w = snprintf(out, outLen, "%s/%s", dir, pmRendezvousName);
+    int w = snprintf(out, outLen, "%s/%s", dir, pmRendezvousName());
     return w > 0 && (size_t) w < outLen;
 }
 
 // Fills both channel paths for a directory.
 static inline bool pmChannelPaths(const char *dir, char *inPath, char *outPath, size_t len) {
-    int a = snprintf(inPath, len, "%s/%s", dir, pmChanInName);
-    int b = snprintf(outPath, len, "%s/%s", dir, pmChanOutName);
+    int a = snprintf(inPath, len, "%s/%s", dir, pmChanInName());
+    int b = snprintf(outPath, len, "%s/%s", dir, pmChanOutName());
     return a > 0 && (size_t) a < len && b > 0 && (size_t) b < len;
 }
 

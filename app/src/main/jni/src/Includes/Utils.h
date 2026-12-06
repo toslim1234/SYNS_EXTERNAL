@@ -193,22 +193,9 @@ uintptr_t getMemoryAddr(uintptr_t address) {
     return Read<uintptr_t>(address);
 }
 
-__attribute__((always_inline))
-static inline int my_open_mem(int pid) {
-    std::string path = "/proc/" + std::to_string(pid) + "/mem";
-    
-#if defined(__aarch64__)
-    return syscall(SYS_openat, AT_FDCWD, path.c_str(), O_RDWR, 0);
-#elif defined(__x86_64__)
-    return syscall(SYS_open, path.c_str(), O_RDWR);
-#elif defined(__arm__) || defined(__i386__)
-    return syscall(SYS_open, path.c_str(), 00000002);
-#else
-    return -1;
-#endif
-}
-
-int mem_fd = 0;
+// Writes go through process_vm_writev, so no /proc/<pid>/mem descriptor is
+// ever opened or kept. That removes both the fd from /proc/<pid>/fd and the
+// /proc/pid/mem access path from the daemon entirely.
 
 std::vector<uint8_t> ParseHexBytes(const std::string& hexString) {
     std::vector<uint8_t> bytes;
@@ -226,12 +213,15 @@ std::vector<uint8_t> ParseHexBytes(const std::string& hexString) {
 }
 
 bool WriteIO(uintptr_t address, const std::vector<uint8_t>& bytes) {
-    if (mem_fd <= 0) {
-        mem_fd = my_open_mem(target_pid);
-        if (mem_fd <= 0) return false;
-    }
-    
-    ssize_t written = pwrite(mem_fd, bytes.data(), bytes.size(), static_cast<off_t>(address));
+    if (bytes.empty()) return false;
+
+    struct iovec local, remote;
+    local.iov_base = const_cast<uint8_t*>(bytes.data());
+    local.iov_len = bytes.size();
+    remote.iov_base = reinterpret_cast<void*>(address);
+    remote.iov_len = bytes.size();
+
+    ssize_t written = syscall(SYS_process_vm_writev, target_pid, &local, 1, &remote, 1, 0);
     return (written == static_cast<ssize_t>(bytes.size()));
 }
 
@@ -446,19 +436,13 @@ bool ReadBytes(uintptr_t address, void* buffer, size_t size) {
     return (bytes == static_cast<ssize_t>(size));
 }
 
-// Initialize the memory file descriptor
+// Kept for API compatibility; there is no /proc/<pid>/mem descriptor any more.
 bool InitMemoryAccess(pid_t pid) {
     target_pid = pid;
-    mem_fd = my_open_mem(pid);
-    return (mem_fd > 0);
+    return target_pid > 0;
 }
 
-// Cleanup
 void CleanupMemoryAccess() {
-    if (mem_fd > 0) {
-        close(mem_fd);
-        mem_fd = 0;
-    }
     target_pid = -1;
 }
 

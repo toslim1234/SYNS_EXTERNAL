@@ -1,5 +1,11 @@
 LOCAL_PATH := $(call my-dir)
 
+# Do not embed absolute build paths or symbol names in the shipped binaries.
+# A static scan of the APK then cannot recover the project layout, the build
+# machine, or function names.
+HARDEN_PREFIX_MAP := -ffile-prefix-map=$(LOCAL_PATH)=. -fmacro-prefix-map=$(LOCAL_PATH)=. -fdebug-prefix-map=$(LOCAL_PATH)=.
+HARDEN_LDFLAGS := -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now -s
+
 # --- Define CURL Prebuilt ---
 include $(CLEAR_VARS)
 LOCAL_MODULE := curl_static
@@ -36,10 +42,12 @@ LOCAL_C_INCLUDES := \
 # SECURITY FLAGS
 LOCAL_CPPFLAGS := -fvisibility=hidden -DNDEBUG -std=c++17 -fexceptions -frtti \
 	-fstack-protector-all -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security \
-	-O2 -fomit-frame-pointer
+	-O2 -fomit-frame-pointer $(HARDEN_PREFIX_MAP)
 
 LOCAL_CFLAGS := -Wno-error=format-security -fpermissive -fvisibility=hidden \
-	-fexceptions -frtti -DNDEBUG
+	-fexceptions -frtti -DNDEBUG $(HARDEN_PREFIX_MAP)
+
+LOCAL_LDFLAGS := $(HARDEN_LDFLAGS)
 
 LOCAL_LDLIBS := -llog -landroid -lz
 
@@ -51,10 +59,11 @@ include $(BUILD_SHARED_LIBRARY)
 # --- Module: sysmon (Executable) ---
 include $(CLEAR_VARS)
 LOCAL_MODULE := sysmon
-LOCAL_SRC_FILES := src/Server.cpp src/Socket/server.cpp
+LOCAL_SRC_FILES := src/Server.cpp src/Socket/server.cpp src/Hardening.cpp
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/src $(LOCAL_PATH)/src/Includes
-LOCAL_CPPFLAGS := -fvisibility=hidden -DNDEBUG -std=c++17 -fexceptions -frtti
-LOCAL_CFLAGS := -Wno-error=format-security -fpermissive -fvisibility=hidden -fexceptions -frtti -DNDEBUG
+LOCAL_CPPFLAGS := -fvisibility=hidden -DNDEBUG -std=c++17 -fexceptions -frtti $(HARDEN_PREFIX_MAP)
+LOCAL_CFLAGS := -Wno-error=format-security -fpermissive -fvisibility=hidden -fexceptions -frtti -DNDEBUG $(HARDEN_PREFIX_MAP)
+LOCAL_LDFLAGS := $(HARDEN_LDFLAGS)
 LOCAL_LDLIBS := -llog -lz
 LOCAL_ARM_MODE := arm
 include $(BUILD_EXECUTABLE)

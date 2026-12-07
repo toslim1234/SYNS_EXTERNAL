@@ -171,6 +171,34 @@ public class Floater extends Service {  // ← extends Service যোগ
         windowManagerDrawViewParams.y = 0;
         windowManagerDrawViewParams.alpha = 0.8f;
         windowManager.addView(drawView, windowManagerDrawViewParams);
+        startOverlayWatchdog();
+    }
+
+    /* The game (or any app) can ask the system to suppress overlays above its
+     * own window. When that happens the ESP layer vanishes and looks exactly
+     * like a broken offset, so the log records the transition instead of
+     * leaving it a guess. A run of "hidden" lines is the difference between a
+     * wrong pointer and the game deliberately hiding us. */
+    private void startOverlayWatchdog() {
+        final Handler h = new Handler(Looper.getMainLooper());
+        final boolean[] last = {true};
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                boolean visible = false;
+                if (drawView != null) {
+                    android.graphics.Rect r = new android.graphics.Rect();
+                    visible = drawView.isShown() && drawView.getGlobalVisibleRect(r);
+                }
+                if (visible != last[0]) {
+                    last[0] = visible;
+                    RxLog.i("overlay", visible
+                            ? "draw view visible"
+                            : "draw view hidden by the foreground app");
+                }
+                h.postDelayed(this, 1000);
+            }
+        }, 1500);
     }
 
     static LinearLayout container_features;

@@ -43,6 +43,9 @@ void ApplyConfiguredFirewall(void);
 void SpoofThreadNames(void);
 void AntiFridaWatchdogStart(void);
 int  AntiFridaHits(void);
+/* TracerPid of the game, read from its /proc entry. Non-zero means something
+ * is attached to it. -1 when the file cannot be read. */
+int  TargetTracerPid(pid_t pid);
 
 /* Diagnostic log. Writes to logcat tag RXP and, once Init() has a config dir,
  * appends to <cfgdir>/daemon.log so the floating panel can show it. */

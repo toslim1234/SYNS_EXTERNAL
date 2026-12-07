@@ -81,6 +81,16 @@ static inline bool pmIsHex(const char *s, size_t len) {
 // that suffix contains no '/', so trimming at the last '/' still yields the
 // app files dir.
 static inline bool pmSelfDir(char *out, size_t outLen) {
+    // After a memfd re-exec /proc/self/exe is "/memfd:jit-cache (deleted)" and
+    // has no directory to derive, so ReexecFromMemfd publishes the real one
+    // before the exec. The daemon runs as root, so nothing but root or itself
+    // can read this environment entry.
+    const char *env = getenv("RXP_DIR");
+    if (env && env[0] == '/' && strlen(env) < outLen) {
+        snprintf(out, outLen, "%s", env);
+        return true;
+    }
+
     char exe[512];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n <= 0) return false;

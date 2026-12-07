@@ -91,15 +91,6 @@ namespace rxp {
 
 namespace {
 
-const char *kSpoofNames[] = {
-    "qmi-proxy", "cnss-daemon", "lowi-server", "time_daemon", "thermal-engine",
-    "irqbalance", "pd-mapper", "qmuxd", "sensors.ssc", "tlc_server",
-    "mnld", "mtk_agpsd", "aguard", "perfd", "qseecomd", "diag_mdlog",
-    "mdtpd", "qlogd", "slim_daemon", "mm-qcamera-daemon", "btnvtool",
-    "wcnss_service", "subsystem_ramdump", "ssr_diag", "gpsd", "mcd",
-    "dex2oat", "logcat", "sh", "kworker/u8:1",
-};
-
 const char *kFridaNeedles[] = {
     "frida", "gum-js", "gum-js-loop", "gadget", "linjector", "gptrace",
     "pool-frida", "objc-inject", "xposed", "lspatch", "zygisk", "riru",
@@ -110,9 +101,21 @@ const char *kFridaNeedles[] = {
 
 std::string g_cfgdir;
 std::string g_log_path;
-char g_cfg_keys[24][32];
-int  g_cfg_vals[24];
+char g_cfg_keys[32][32];
+int  g_cfg_vals[32];
 int  g_cfg_count;
+
+/* Runtime switches, resolved once in Init().
+ *
+ * Defaults are the zero-footprint path: no logcat tag, no ptrace attach, no
+ * /proc/<pid>/mem handle. Only process_vm_readv is used, which leaves no
+ * trace in the target at all. Every fallback that can be observed from the
+ * game side is opt-in through rxp.conf. */
+bool  g_logcat        = false;
+bool  g_allow_ptrace  = false;
+bool  g_allow_memfile = false;
+int   g_name_mode     = 0;
+pid_t g_target_pid    = 0;
 
 struct Map {
     uint64_t start, end, off;
@@ -137,7 +140,7 @@ void append_log_file(const char *line)
     if (g_log_path.empty()) return;
     /* Open/append/close per line: fork-safe, no fd to inherit, and the app can
      * unlink the file while the daemon keeps running. */
-    int fd = open(g_log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    int fd = open(g_log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) return;
     size_t left = strlen(line);
     const char *p = line;
@@ -422,19 +425,24 @@ void mem_close(Mem &m)
 
 ssize_t mem_read(Mem &m, uint64_t addr, void *buf, size_t n)
 {
+    /* process_vm_readv leaves nothing behind in the target: no fd, no
+     * TracerPid, no entry in its /proc files. Both fallbacks below are
+     * visible from the game side, so they are opt-in (memfile=1, ptrace=1). */
     ssize_t r = vm_read_all(m.pid, addr, buf, n);
     if (r == (ssize_t)n) return r;
+    if (!g_allow_memfile && !g_allow_ptrace) return -1;
 
-    if (m.fd < 0) {
+    if (g_allow_memfile && m.fd < 0) {
         char path[64];
         snprintf(path, sizeof(path), "/proc/%d/mem", (int)m.pid);
         m.fd = open(path, O_RDONLY | O_CLOEXEC);
     }
-    if (m.fd >= 0) {
+    if (g_allow_memfile && m.fd >= 0) {
         r = file_read_all(m.fd, addr, buf, n);
         if (r == (ssize_t)n) return r;
     }
 
+    if (!g_allow_ptrace) return -1;
     if (!m.attached) {
         if (ptrace_attach(m.pid) != 0) return -1;
         m.attached = true;
@@ -446,17 +454,19 @@ ssize_t mem_write(Mem &m, uint64_t addr, const void *buf, size_t n)
 {
     ssize_t r = vm_write_all(m.pid, addr, buf, n);
     if (r == (ssize_t)n) return r;
+    if (!g_allow_memfile && !g_allow_ptrace) return -1;
 
-    if (m.fd < 0) {
+    if (g_allow_memfile && m.fd < 0) {
         char path[64];
         snprintf(path, sizeof(path), "/proc/%d/mem", (int)m.pid);
         m.fd = open(path, O_RDWR | O_CLOEXEC);
     }
-    if (m.fd >= 0) {
+    if (g_allow_memfile && m.fd >= 0) {
         r = file_write_all(m.fd, addr, buf, n);
         if (r == (ssize_t)n) return r;
     }
 
+    if (!g_allow_ptrace) return -1;
     if (!m.attached) {
         if (ptrace_attach(m.pid) != 0) return -1;
         m.attached = true;
@@ -584,7 +594,7 @@ int cfg_read_file(const char *dir)
         trim(line);
         char *v = eq + 1;
         trim(v);
-        if (g_cfg_count >= 24) break;
+        if (g_cfg_count >= 32) break;
         snprintf(g_cfg_keys[g_cfg_count], sizeof(g_cfg_keys[0]), "%s", line);
         g_cfg_vals[g_cfg_count] = (int)strtol(v, nullptr, 0);
         g_cfg_count++;
@@ -723,6 +733,7 @@ int apply_rules(const char *rules_file)
 void *frida_watchdog(void *)
 {
     int last = -1;
+    int lastTracer = -2;
     for (;;) {
         sleep(3);
         int hits = AntiFridaHits();
@@ -733,6 +744,16 @@ void *frida_watchdog(void *)
         if (hits > 0 && CfgInt("frida_kill", 0)) {
             logf("anti-frida: kill requested, exiting");
             _exit(9);
+        }
+
+        /* Canary, not a fix: if this ever reports anything but 0, the game
+         * can see the same number and the memory path is exposed. */
+        if (g_target_pid > 0) {
+            int tp = TargetTracerPid(g_target_pid);
+            if (tp != lastTracer) {
+                logf("audit: game tracerpid=%d", tp);
+                lastTracer = tp;
+            }
         }
     }
     return nullptr;
@@ -748,8 +769,14 @@ void Log(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    /* Logcat line without a trailing newline, file line with one. */
-    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
+    /* Logcat line without a trailing newline, file line with one.
+     *
+     * logcat is off by default: the tag is readable with READ_LOGS and a
+     * steady "RXP" stream is a fingerprint. daemon.log in app-private storage
+     * carries the same text, and the floating panel reads it. Set logcat=1 in
+     * rxp.conf to get the old behaviour back. */
+    if (g_logcat)
+        __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
     if (buf[0]) {
         size_t n = strlen(buf);
         if (n + 1 < sizeof(buf)) {
@@ -773,20 +800,33 @@ void Init(const char *cfgdir)
     }
     cfg_read_file(cfgdir);
 
+    g_logcat        = CfgInt("logcat", 0) != 0;
+    g_allow_ptrace  = CfgInt("ptrace", 0) != 0;
+    g_allow_memfile = CfgInt("memfile", 0) != 0;
+    g_name_mode     = CfgInt("names", 0);
+
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 
-    SpoofThreadNames();
+    if (g_name_mode) SpoofThreadNames();
 
-    int oom = CfgInt("oom", -900);
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)getpid());
-    char val[16];
-    snprintf(val, sizeof(val), "%d", oom);
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
-    if (fd >= 0) { write(fd, val, strlen(val)); close(fd); }
+    /* A daemon at oom_score_adj -900 stands out from every other process on
+     * the phone and cannot be read by anything that only looks at the app's
+     * own tree, so it buys nothing here. The old default was -900; keep the
+     * knob for anyone who wants the old behaviour back. */
+    int oom = CfgInt("oom", 0);
+    if (oom != 0) {
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)getpid());
+        char val[16];
+        snprintf(val, sizeof(val), "%d", oom);
+        int fd = open(path, O_WRONLY | O_CLOEXEC);
+        if (fd >= 0) { write(fd, val, strlen(val)); close(fd); }
+    }
 
-    logf("init: cfg='%s' keys=%d oom=%d", g_cfgdir.c_str(), g_cfg_count, oom);
+    logf("init: cfg='%s' keys=%d oom=%d logcat=%d ptrace=%d memfile=%d names=%d",
+         g_cfgdir.c_str(), g_cfg_count, oom, (int)g_logcat,
+         (int)g_allow_ptrace, (int)g_allow_memfile, g_name_mode);
 
     /* The watchdog and the firewall are applied by main() after
      * HardenProcess() has forked: no threads before fork, and the rules are
@@ -989,6 +1029,7 @@ int PatchAobN(pid_t pid, const char *module, const char *aob, int64_t off,
 void OnTarget(pid_t pid, const char *module)
 {
     if (pid <= 0) return;
+    g_target_pid = pid;
     if (module && *module) {
         if (WaitForModule(pid, module, 20000) != 0) {
             logf("target: %s not mapped in pid %d", module, (int)pid);
@@ -996,20 +1037,50 @@ void OnTarget(pid_t pid, const char *module)
         }
     }
 
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)pid);
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        char v[16];
-        snprintf(v, sizeof(v), "%d", CfgInt("oom", -900));
-        write(fd, v, strlen(v));
-        close(fd);
+    /* Writing the *game's* oom_score_adj was the least obvious tell in the
+     * old build: an app can read its own /proc/self/oom_score_adj, and the
+     * normal value is a small positive number. -900 on a running game is a
+     * fingerprint that needs no heuristic to notice, so this is now off
+     * unless oom_target is set explicitly. */
+    int oomTarget = CfgInt("oom_target", 0);
+    if (oomTarget != 0) {
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)pid);
+        int fd = open(path, O_WRONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            char v[16];
+            snprintf(v, sizeof(v), "%d", oomTarget);
+            write(fd, v, strlen(v));
+            close(fd);
+        }
     }
 
     if (g_cfgdir.empty()) return;
     std::string pf = g_cfgdir + "/patches.txt";
     char *text = read_text(pf.c_str());
     if (!text) return;
+
+    /* A SIGSTOP/SIGCONT pair is an event the game can time even when it cannot
+     * see who sent it, so the game is only frozen when there is at least one
+     * real patch line. The shipped file is comments only, which means a
+     * default install never stops the game at all. */
+    bool hasPatch = false;
+    for (const char *q = text; *q; ) {
+        const char *nl = strchr(q, '\n');
+        size_t len = nl ? (size_t)(nl - q) : strlen(q);
+        size_t i = 0;
+        while (i < len && (q[i] == ' ' || q[i] == '\t' || q[i] == '\r')) i++;
+        if (i < len && q[i] != '#' && memchr(q + i, '|', len - i)) {
+            hasPatch = true;
+            break;
+        }
+        if (!nl) break;
+        q = nl + 1;
+    }
+    if (!hasPatch) {
+        free(text);
+        return;
+    }
 
     bool freeze = CfgInt("freeze", 1) != 0;
     if (freeze) Freeze(pid, true);
@@ -1064,9 +1135,21 @@ void OnTarget(pid_t pid, const char *module)
 
 void SpoofThreadNames(void)
 {
-    size_t n = sizeof(kSpoofNames) / sizeof(kSpoofNames[0]);
+    /* Only reachable with names=1.
+     *
+     * The old default borrowed names from real vendor daemons (qseecomd,
+     * time_daemon, kworker/...). A userspace process using a kernel-thread
+     * name, or a vendor daemon name under the wrong SELinux context, is a
+     * stronger signal than an odd name on its own, so the replacement set is
+     * deliberately generic: a normal ART/Binder thread pool looks like any
+     * other app on the device. */
+    static const char *kNames[] = {
+        "pool-1-thread-1", "pool-1-thread-2", "pool-2-thread-1",
+        "Binder:1_1", "Binder:1_2", "FinalizerDaemon", "ReferenceQueue",
+        "HeapTaskDaemon",
+    };
+    const size_t n = sizeof(kNames) / sizeof(kNames[0]);
     unsigned h = (unsigned)getpid() * 2654435761u;
-    const char *name = kSpoofNames[h % n];
 
     DIR *d = opendir("/proc/self/task");
     if (!d) return;
@@ -1078,12 +1161,30 @@ void SpoofThreadNames(void)
         snprintf(p, sizeof(p), "/proc/self/task/%s/comm", e->d_name);
         int fd = open(p, O_WRONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        ssize_t w = write(fd, name, strlen(name) > 15 ? 15 : strlen(name));
+        const char *name = kNames[(h++) % n];
+        ssize_t w = write(fd, name, strlen(name));
         close(fd);
         if (w > 0) ok++;
     }
     closedir(d);
-    logf("hide: %d thread(s) -> '%s'", ok, name);
+    logf("hide: %d thread(s) renamed", ok);
+}
+
+/* Reads TracerPid from the game's own /proc entry.
+ *
+ * This is the one number an anti-cheat can check about itself with a single
+ * file read, and any ptrace attach sets it. The watchdog logs every change so
+ * a non-zero value in daemon.log proves something is attached to the game.
+ * Returns -1 when the file cannot be read. */
+int TargetTracerPid(pid_t pid)
+{
+    if (pid <= 0) return -1;
+    char path[64], buf[4096];
+    snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+    if (read_small(path, buf, sizeof(buf)) != 0) return -1;
+    char *p = strstr(buf, "\nTracerPid:");
+    if (!p) return 0;
+    return (int)strtol(p + 11, nullptr, 10);
 }
 
 int AntiFridaHits(void)
@@ -1134,12 +1235,23 @@ void AntiFridaWatchdogStart(void)
 
 int ReexecFromMemfd(int argc, char **argv)
 {
+    /* The on-disk path, captured before the copy: after a successful exec
+     * /proc/self/exe points at the memfd instead. */
+    char selfpath[256];
+    ssize_t sl = readlink("/proc/self/exe", selfpath, sizeof(selfpath) - 1);
+    if (sl <= 0) selfpath[0] = 0;
+    else selfpath[sl] = 0;
+
     int in = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
     if (in < 0) {
         logf("memfd: open self: %s", strerror(errno));
         return -1;
     }
-    int fd = (int)syscall(__NR_memfd_create, "jit-cache", 0);
+    /* MFD_EXEC (0x0010) exists on 6.3+ kernels; older ones reject it with
+     * EINVAL, so the plain call is the fallback. Without it a kernel with
+     * vm.memfd_noexec set refuses the exec later instead. */
+    int fd = (int)syscall(__NR_memfd_create, "jit-cache", 0x0010);
+    if (fd < 0) fd = (int)syscall(__NR_memfd_create, "jit-cache", 0);
     if (fd < 0) {
         logf("memfd: create: %s", strerror(errno));
         close(in);
@@ -1177,6 +1289,25 @@ int ReexecFromMemfd(int argc, char **argv)
     av.push_back(nullptr);
 
     logf("memfd: re-exec %s", path);
+
+    /* Drop the on-disk copy before the exec, so the binary is never left
+     * behind even if the exec itself is refused: the whole image is already
+     * in the memfd. On failure the current process keeps running from its
+     * mapped pages and the app re-copies the file on the next launch. */
+    if (selfpath[0] && strncmp(selfpath, "/memfd:", 7) != 0) {
+        /* Hand the channel directory to the new image: after the exec
+         * /proc/self/exe has no usable path (see pmSelfDir). */
+        char d[256];
+        snprintf(d, sizeof(d), "%s", selfpath);
+        char *slash = strrchr(d, '/');
+        if (slash && slash != d) {
+            *slash = 0;
+            setenv("RXP_DIR", d, 1);
+            logf("memfd: channel dir %s", d);
+        }
+        logf("memfd: unlink %s -> %d", selfpath, unlink(selfpath));
+    }
+
     execve(path, av.data(), environ);
 
     logf("memfd: execve failed: %s", strerror(errno));

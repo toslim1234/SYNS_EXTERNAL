@@ -65,6 +65,13 @@ int main(void)
     }
     printf("test dir: %s\n", g_dir);
 
+    /* The observable fallbacks (/proc/<pid>/mem, ptrace) are opt-in since the
+     * anti-detection pass, and Init() is where the switches are resolved. The
+     * r-x patch below needs the mem file path, so enable both here. */
+    setenv("RXP_MEMFILE", "1", 1);
+    setenv("RXP_PTRACE", "1", 1);
+    rxp::Init(g_dir);
+
     char sfile[512], sbin[512], sipt[512], slog[512], srules[512];
     dirpath(sfile, sizeof(sfile), "rxptest.bin");
     dirpath(sbin, sizeof(sbin), "fakebin");

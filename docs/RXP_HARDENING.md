@@ -25,19 +25,22 @@ Originals are preserved in `.rxp_backup/`.
 2. One `su -c` shell does `chmod 700 <daemon>; exec <daemon> <cfgdir>`.
 3. `main()` calls `rxp::Init(cfgdir)`:
    - `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`
-   - thread names rewritten to vendor daemon names
-   - `oom_score_adj` from config
-4. Optional `memfd=1`: the binary re-execs itself from an anonymous memfd
-   (`/memfd:jit-cache (deleted)`), so `/proc/<pid>/exe` no longer points at a
-   file in the app directory.
+   - resolves the stealth switches from `rxp.conf` (`logcat`, `ptrace`,
+     `memfile`, `names`, `oom`) so the defaults below are fixed before any
+     game access happens
+   - thread names rewritten only when `names=1`
+   - `oom_score_adj` written only when `oom` is non-zero
+4. `memfd=1` (default): the binary re-execs itself from an anonymous memfd
+   (`/memfd:jit-cache (deleted)`), and the on-disk copy is unlinked *before*
+   the `execve`, so `/proc/<pid>/exe` and a filesystem sweep both come up
+   empty even if the kernel refuses the exec.
 5. `HardenProcess()` forks (parent exits), `setsid()`, closes inherited fds,
    overwrites `argv[0]`, `UnlinkSelf()` removes the on-disk binary. Only then
    are the anti-Frida watchdog and, when `fw=1`, the firewall started, so the
    process forks while still single-threaded and installs the rules once.
 6. After the menu connects, the daemon waits for `com.dts.freefiremax`,
    resolves `libil2cpp.so`, then calls `rxp::OnTarget(pid, "libil2cpp.so")`:
-   module wait, `oom_score_adj` for the game, optional freeze, patch file,
-   thaw.
+   module wait, optional `oom_target`, optional freeze, patch file, thaw.
 7. A watcher thread re-resolves the pid every 2 s; a game restart re-patches
    the new process instead of using a dead pid.
 
@@ -49,11 +52,29 @@ defaults.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `oom` | `-900` | `oom_score_adj` for daemon and game |
-| `memfd` | `0` | `1` = re-exec from anonymous memfd |
+| `memfd` | `1` | re-exec from an anonymous memfd; unlinks the disk copy first |
+| `logcat` | `0` | `1` = also print every line to logcat tag `RXP` |
+| `ptrace` | `0` | `1` = allow the `PTRACE` fallback when `process_vm` fails |
+| `memfile` | `0` | `1` = allow the `/proc/<pid>/mem` fallback |
+| `names` | `0` | `1` = rename daemon threads to generic pool names |
+| `oom` | `0` | `oom_score_adj` for the daemon itself (non-zero only) |
+| `oom_target` | `0` | `oom_score_adj` written to the **game**; leave `0` |
 | `freeze` | `1` | freeze game around patch writes only |
 | `fw` | `0` | `1` = install the `REAPER_OUT` egress block at startup |
 | `frida_kill` | `0` | `1` = exit when Frida/Xposed signatures are seen |
+
+### Why those defaults
+
+`oom_target` is the one that mattered most. An app can read its own
+`/proc/self/oom_score_adj`; the normal value is a small positive number, and
+`-900` on a running game is a fingerprint that needs no heuristic to spot. The
+daemon itself does not need to be hard to kill, so `oom` defaults to `0` (the
+write is skipped entirely, not even a `0` is written).
+
+`ptrace` and `memfile` are the only fallbacks that are visible from the game
+side: attaching sets the game's `TracerPid`, and `/proc/<pid>/mem` keeps a
+descriptor into its address space. Both are off unless a device really needs
+them; the normal path never touches either.
 
 `RXP_IPTABLES` can point at a specific `iptables` binary. Otherwise the daemon
 tries `/system/bin`, `/system/xbin`, `/vendor/bin`, `/usr/bin`, `/usr/sbin`,
@@ -118,26 +139,75 @@ connection. That is the original behaviour; keep `fw=0` for normal play.
 
 ## Memory engine
 
-Order per access: `process_vm_readv/writev` -> `/proc/<pid>/mem` -> `ptrace`
-`PEEKDATA/POKEDATA`, with full read-back verification for writes.
+Order per access: `process_vm_readv/writev` first. `/proc/<pid>/mem` and
+`ptrace` `PEEKDATA/POKEDATA` are only reachable when `memfile=1` / `ptrace=1`
+respectively, and both are off by default; when neither is enabled a failed
+`process_vm` returns an error instead of falling through.
 
-The fallback chain is not decorative: `process_vm_writev` cannot write a
-read-only private mapping (the game's `r-x` code pages), while
-`/proc/<pid>/mem` with `FOLL_FORCE` as root can. The host selftest exercises
-exactly that case: the patch lands in an `r-x` private file mapping after the
-`process_vm` write is refused.
+`process_vm_*` is the only path that leaves nothing in the target: no
+descriptor into its address space, no `TracerPid`, no entry in its `/proc`
+files. Everything below it is detectable in one file read, which is why it is
+opt-in.
+
+The fallbacks are not decorative: `process_vm_writev` cannot write a read-only
+private mapping (the game's `r-x` code pages), while `/proc/<pid>/mem` with
+`FOLL_FORCE` as root can. The host selftest exercises exactly that case and
+enables both switches through `RXP_MEMFILE=1` / `RXP_PTRACE=1` before the r-x
+patch. A build that only reads the game never needs them.
+
+Writes are still verified by reading the bytes back. `patches.txt` ships as
+comments only, so a fresh install writes nothing at all.
+
+### TracerPid canary
+
+The anti-Frida watchdog also reads `TracerPid` from the game's
+`/proc/<pid>/status` every 3 s and logs it on change (`audit: game
+tracerpid=0`). This is the exact value an anti-cheat can read about itself, so
+a non-zero line in `daemon.log` means something is attached to the game and the
+memory path is exposed.
 
 ## Hiding / anti-analysis
 
-- Thread `comm` renamed to one of 30 vendor daemon names taken from the
-  original (`qmi-proxy`, `cnss-daemon`, `thermal-engine`, ... `kworker/u8:1`).
+What is deliberately *not* done any more:
+
+- No daemon logcat tag: `logcat=0` by default. A steady `RXP` line in the log
+  buffer is a fingerprint, so the file log in app-private storage is the only
+  sink. `RxLog.LOGCAT` on the app side is `false` for the same reason.
+- No `oom_score_adj` on the game (see `oom_target`), and none on the daemon by
+  default.
+- No vendor-daemon thread names. The old set borrowed real names (`qseecomd`,
+  `time_daemon`, `kworker/u8:1`); a userspace process claiming a kernel-thread
+  name, or a vendor daemon name under the wrong SELinux context, is a stronger
+  signal than an odd name. `names=1` now uses generic `pool-1-thread-N` /
+  `Binder:1_1` names, and it is off by default.
+- No `/proc/<pid>/mem`, no `ptrace`, no descriptor into the game.
+
+What is kept:
+
 - `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`, `setsid`, inherited fds closed,
   `argv[0]` overwritten.
-- Optional memfd re-exec and self-unlink (no stable on-disk artefact).
+- memfd re-exec with the disk copy unlinked before the exec (no stable on-disk
+  artefact).
 - Anti-Frida scan of `/proc/self/task/*/comm` and `/proc/self/maps` for
   `frida`, `gum-js`, `gadget`, `linjector`, `gptrace`, `xposed`, `lspatch`,
   `zygisk`, `riru`, `magisk`, `supersu`, `lldb`, `radare`, plus a 3 s watchdog.
-- No world-readable log file: everything goes to logcat tag `RXP`.
+- `daemon.log` is created `0600` inside the app's private directory, hard-capped
+  at 1 MB.
+
+### Overlay visibility watchdog
+
+`Floater.startOverlayWatchdog()` checks `drawView.isShown()` /
+`getGlobalVisibleRect()` once a second and logs the transition
+(`overlay: draw view hidden by the foreground app`). If the game ever asks the
+system to suppress overlays above its window, the ESP layer vanishes and looks
+exactly like a broken offset; the log line separates the two cases.
+
+Known gap: an overlay above the game still causes `FLAG_WINDOW_IS_OBSCURED` on
+the game's `MotionEvent`s. `LayoutParams.setTrustedOverlay()` (API 31) would
+clear it, but it requires `INTERNAL_SYSTEM_WINDOW` and throws for an ordinary
+app, so it is not used. Rendering the ESP anywhere else (for example a
+`MediaProjection` surface, which needs a consent dialog) is the only real
+alternative.
 
 ## Build
 
@@ -212,6 +282,8 @@ Two files feed it, both in the app's private `files/rxp/` directory:
 
 The panel also appends `logcat -d -s RXP` through `su` when it can, which
 covers the case where `daemon.log` has an SELinux label the app cannot read.
+That section is normally empty now: `logcat=0` keeps the tag off, so the file
+is the primary source. Set `logcat=1` in `rxp.conf` when you want both.
 
 How to read it:
 

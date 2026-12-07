@@ -129,16 +129,30 @@ public class Initialize {
 
     private static final String CONF_DEFAULT =
             "# sysmon hardening config\n" +
-            "# oom: oom_score_adj applied to the daemon and the game (-900 = most protected)\n" +
-            "oom=-900\n" +
-            "# memfd: 1 = re-exec from an anonymous memfd after launch\n" +
-            "memfd=0\n" +
+            "# oom: oom_score_adj for the daemon itself (0 = leave it alone)\n" +
+            "oom=0\n" +
+            "# oom_target: oom_score_adj written to the GAME. Keep 0 -- the game\n" +
+            "#   can read its own /proc/self/oom_score_adj and -900 there stands out.\n" +
+            "oom_target=0\n" +
+            "# memfd: 1 = re-exec from an anonymous memfd, no exec file left on disk\n" +
+            "memfd=1\n" +
             "# freeze: 1 = freeze the game only while patch bytes are written\n" +
             "freeze=1\n" +
             "# fw: 1 = install the REAPER_OUT egress block from rules.txt or builtin list\n" +
             "fw=0\n" +
             "# frida_kill: 1 = exit when frida/xposed signatures are present\n" +
-            "frida_kill=0\n";
+            "frida_kill=0\n" +
+            "# logcat: 1 = also print to logcat tag RXP (0 keeps the tag off)\n" +
+            "logcat=0\n" +
+            "# ptrace: 1 = allow the PTRACE fallback when process_vm fails.\n" +
+            "#   Attaching sets the game's TracerPid, so this is off by default.\n" +
+            "ptrace=0\n" +
+            "# memfile: 1 = allow the /proc/<pid>/mem fallback (off by default)\n" +
+            "memfile=0\n" +
+            "# names: 1 = rename daemon threads to generic pool names\n" +
+            "names=0\n" +
+            "# cfgver: bumped when the shipped defaults change; do not edit\n" +
+            "cfgver=3\n";
 
     private static final String PATCH_DEFAULT =
             "# module|aob|offset|bytes|desc|skip\n" +
@@ -157,11 +171,63 @@ public class Initialize {
 
         File conf = new File(dir, "rxp.conf");
         if (!conf.exists()) writeText(conf, CONF_DEFAULT);
+        migrateConfig(conf);
 
         File patches = new File(dir, "patches.txt");
         if (!patches.exists()) writeText(patches, PATCH_DEFAULT);
 
         return dir.getAbsolutePath();
+    }
+
+    /**
+     * Brings an existing rxp.conf up to the current shipped defaults.
+     *
+     * Only lines that still hold the *old shipped* value are rewritten, so a
+     * deliberate user edit survives. New keys are appended, and the marker
+     * stops a second pass. Without this an installed build keeps oom=-900 and
+     * memfd=0 for ever, because the file is only created when missing.
+     */
+    private static void migrateConfig(File conf) {
+        if (!conf.exists()) return;
+        String text = readText(conf);
+        if (text == null || text.contains("cfgver=3")) return;
+
+        StringBuilder sb = new StringBuilder();
+        for (String raw : text.split("\n", -1)) {
+            String t = raw.trim();
+            if (t.equals("oom=-900")) raw = "oom=0";
+            else if (t.equals("memfd=0")) raw = "memfd=1";
+            sb.append(raw).append('\n');
+        }
+        String out = sb.toString();
+        String[] extra = {
+                "oom_target=0", "logcat=0", "ptrace=0", "memfile=0", "names=0"
+        };
+        for (String key : extra) {
+            String name = key.substring(0, key.indexOf('='));
+            if (!out.contains(name + "=") && !out.contains(name + " ="))
+                out += key + "\n";
+        }
+        out += "cfgver=3\n";
+
+        writeText(conf, out);
+        RxLog.i("init", "rxp.conf migrated to cfgver 3 (stealth defaults)");
+    }
+
+    private static String readText(File f) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) buf.write(b, 0, n);
+            return buf.toString("UTF-8");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { if (in != null) in.close(); } catch (IOException ignored) { }
+        }
     }
 
     private static void writeText(File f, String s) {

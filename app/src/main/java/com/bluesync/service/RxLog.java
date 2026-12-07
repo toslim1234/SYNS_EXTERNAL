@@ -57,10 +57,13 @@ public final class RxLog {
     public static File dir() { return dir; }
     public static File daemonFile() { return daemonLog; }
 
-    /** Appends a timestamped line to client.log and logcat. */
+    /** Appends a timestamped line to client.log. Logcat mirrors are opt-in:
+     *  a steady RXP tag in the log buffer is one more thing to find. */
+    public static boolean LOGCAT = false;
+
     public static synchronized void i(String tag, String msg) {
         String line = TIME.format(new Date()) + " " + tag + ": " + msg;
-        Log.i(TAG, line);
+        if (LOGCAT) Log.i(TAG, line);
         append(line + "\n");
     }
 
@@ -107,7 +110,7 @@ public final class RxLog {
             if (daemon.charAt(daemon.length() - 1) != '\n') sb.append('\n');
         }
 
-        if (withRoot) {
+        if (withRoot && LOGCAT) {
             sb.append("\n== logcat RXP ==\n");
             String lc = runSu("logcat -d -t 400 -s RXP", 6000);
             sb.append(lc == null || lc.isEmpty() ? "(empty)\n" : lc);

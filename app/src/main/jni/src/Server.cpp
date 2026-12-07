@@ -699,7 +699,11 @@ int main(int argc, char*argv[]){
     rxp::Init(cfgdir);
     rxp::Log("main: start pid=%d cfg=%s", (int)getpid(),
              (cfgdir && *cfgdir) ? cfgdir : "(none)");
-    if (rxp::CfgInt("memfd", 0) && !getenv("RXP_MEMFD_DONE")) {
+    /* memfd is on by default now: the daemon normally has no executable file
+     * on disk at all, so /proc/<pid>/exe and a filesystem sweep both come up
+     * empty. The fallback path below keeps a device that refuses the exec
+     * working instead of dying. */
+    if (rxp::CfgInt("memfd", 1) && !getenv("RXP_MEMFD_DONE")) {
         setenv("RXP_MEMFD_DONE", "1", 1);
         rxp::Log("main: memfd re-exec requested");
         rxp::ReexecFromMemfd(argc, argv);
@@ -855,6 +859,11 @@ int main(int argc, char*argv[]){
             SendResponse.Success = true;
         } else if(request.Mode == 67) {
             cfg::mods::spin_speed = request.fvalue > 0.0f ? request.fvalue : (float)request.value;
+            SendResponse.Success = true;
+        } else if(request.Mode == 69) {
+            /* ESP glitch fix (offsetY). The correction is applied on the app
+             * side in Client.cpp; the daemon only acknowledges it. Without
+             * this branch every touch of the slider logged "unhandled". */
             SendResponse.Success = true;
         } else {
             rxp::Log("req: unhandled mode=%d", (int)request.Mode);

@@ -293,7 +293,7 @@ static bool TryResolveChain(uintptr_t base, uintptr_t facOff, uintptr_t cgOff) {
 
 static void LockWorkingChain(uintptr_t base) {
     if (g_chainLocked) return;
-    static const uintptr_t facs[] = { FFMax.GameFacade_c, 0xB4C41A0 };
+    static const uintptr_t facs[] = { FFMax.GameFacade_c, 0xAD6DC18 };
     static const uintptr_t cgs[]  = { FFMax.CurrentGame, 0x8 };
     for (size_t fi = 0; fi < sizeof(facs) / sizeof(facs[0]); ++fi) {
         for (size_t ci = 0; ci < sizeof(cgs) / sizeof(cgs[0]); ++ci) {
